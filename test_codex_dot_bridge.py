@@ -1658,22 +1658,29 @@ class Daemon(unittest.TestCase):
         self.env = dict(os.environ, CODEX_DOT_BRIDGE_HOME=str(self.home), CODEX_HOME=str(self.home / "codex"))
 
     def test_serve_health_tunnel_restart_and_clean_stop(self):
-        proc = subprocess.Popen([sys.executable, str(Path(bridge.__file__)), "serve"], env=self.env,
+        proc = subprocess.Popen([sys.executable, str(Path(bridge.__file__)), "serve"],
+                                env=dict(self.env, PYTHONFAULTHANDLER="1"),
                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         try:
-            end = time.time() + 30  # CI macOS runners can be slow to start Python
+            end, last = time.time() + 30, None  # CI macOS runners can be slow to start Python
             while time.time() < end:
                 if proc.poll() is not None:
                     self.fail(f"daemon exited with {proc.returncode}: {proc.stderr.read()[-1500:]}")
                 try:
                     conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=1)
                     conn.request("GET", "/healthz")
-                    if conn.getresponse().status == 200:
+                    last = conn.getresponse().status
+                    if last == 200:
                         break
-                except OSError:
-                    time.sleep(0.2)
+                except OSError as exc:
+                    last = repr(exc)
+                time.sleep(0.2)
             else:
-                self.fail("daemon did not answer /healthz within 30 s")
+                proc.send_signal(signal.SIGABRT)  # faulthandler prints every thread's stack to stderr
+                proc.wait(10)
+                log = self.home / "bridge.log"
+                self.fail(f"daemon did not answer /healthz within 30 s; last: {last}\n"
+                          f"stderr: {proc.stderr.read()[-4000:]}\nlog: {log.read_text()[-1500:] if log.exists() else '-'}")
             end, runs = time.time() + 10, []  # first run exits after 1 s; restart follows 2 s later
             while time.time() < end and len(runs) < 2:
                 time.sleep(0.25)
