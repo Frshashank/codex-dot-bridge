@@ -125,6 +125,8 @@ Then review each diff and tell me which ones are ready.
 - **Messages you add mid-turn.** Your Dot gets them, and the bridge won't let it finish without seeing them. It usually asks you to confirm before acting on one, because it arrives inside a tool result. Answer in the Codex chat.
 - **Stop during a running action.** If you press Stop while an action runs, the task ends when you send your next message in that chat. If you send nothing, it ends after 15 minutes. Until then, new chats in that project wait for it.
 - **Direct writes.** Files over 400 KB, binary files and files with Windows line endings skip the diff: the bridge writes them directly. `list_files`, `search` and `read_file` also run on the bridge, outside your Codex permission mode.
+- **Built on features OpenAI can change.** The bridge uses ChatGPT custom plugins, MCP events, OpenAI tunnels (`tunnel-client` 0.0.23) and Codex's custom model providers. A ChatGPT or Codex update can break it until the bridge is updated. Run `doctor` first when something stops working.
+- **One bridge per user account.** Each computer user account runs one bridge, for one Dot.
 - **Tested with:** Codex 0.178.0-alpha.5 in the Mac app and Ubuntu 24.04 CLI. If a Codex version doesn't offer its own tools, the bridge runs the tools itself.
 
 ## Security and privacy
@@ -146,3 +148,5 @@ The tests drive the real Codex (`codex exec` and the app-server the desktop app 
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+This is an independent project. OpenAI does not make, support or endorse it. ChatGPT, Codex and Dot are OpenAI's product names.
