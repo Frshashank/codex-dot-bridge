@@ -40,7 +40,7 @@ Use your own accounts. Don't share a ChatGPT subscription or an API key with any
 ## What setup does
 
 ```sh
-git clone https://github.com/shashank03-dev/codex-dot-bridge ~/codex-dot-bridge
+git clone https://github.com/Frshashank/codex-dot-bridge ~/codex-dot-bridge
 cd ~/codex-dot-bridge
 python3 codex_dot_bridge.py setup
 ```

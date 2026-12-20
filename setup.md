@@ -93,7 +93,7 @@ Open Codex, start a new chat in any project (or **No Project**), keep your usual
 
 ```text
 Set up Codex Dot Bridge on this computer and test it end to end.
-Repo: https://github.com/shashank03-dev/codex-dot-bridge
+Repo: https://github.com/Frshashank/codex-dot-bridge
 Dot name: Nova
 Tunnel ID: tunnel_REPLACE_ME
 Tunnel API key: sk-REPLACE_ME
@@ -110,7 +110,7 @@ The agent installs everything, stops twice for you (steps 3 and 4 below), then r
 ### Option B: run setup yourself in a terminal
 
 ```sh
-git clone https://github.com/shashank03-dev/codex-dot-bridge ~/codex-dot-bridge
+git clone https://github.com/Frshashank/codex-dot-bridge ~/codex-dot-bridge
 cd ~/codex-dot-bridge
 python3 codex_dot_bridge.py setup
 ```
@@ -202,7 +202,7 @@ You are a Codex agent and the user asked you to set up Codex Dot Bridge with the
 Run every `codex_dot_bridge.py` command (`setup`, `doctor`, `status`, `delegate`, `wait`, `cancel`) outside the Codex sandbox, and ask the user to approve it. Inside the sandbox the network is off: `doctor` then shows `✗` on a healthy install, and setup can't install anything.
 
 1. **Check for an existing install.** Run `python3 ~/.codex-dot-bridge/codex_dot_bridge.py doctor` if that file exists. On macOS, if `~/Library/LaunchAgents/local.codex-dot-bridge.plist` exists, read its `CODEX_DOT_BRIDGE_HOME`. On Linux, check `systemctl --user cat codex-dot-bridge.service` for the bridge home. Keep one bridge per user. If a working install for a different Dot exists, ask the user before you replace it. If it is for the same Dot and every `doctor` line shows `✓`, skip to step 7. On Linux, also run the checks in "Linux only: check these first" and report any that fail.
-2. **Get the code.** If `~/codex-dot-bridge` is a clone of the repo, run `git -C ~/codex-dot-bridge pull`. Otherwise run `git clone https://github.com/shashank03-dev/codex-dot-bridge ~/codex-dot-bridge`.
+2. **Get the code.** If `~/codex-dot-bridge` is a clone of the repo, run `git -C ~/codex-dot-bridge pull`. Otherwise run `git clone https://github.com/Frshashank/codex-dot-bridge ~/codex-dot-bridge`.
 3. **Store the key for setup.** Write the API key with your file tool to `~/.codex-dot-bridge-setup-key` (one line, the key only). Then run `chmod 600 ~/.codex-dot-bridge-setup-key`.
 4. **Run setup.** Run this outside the sandbox (it installs a user service and edits `~/.codex/config.toml`), with the user's values quoted:
    `cd ~/codex-dot-bridge && python3 codex_dot_bridge.py setup --name "<Dot name>" --tunnel-id "<tunnel ID>" --key-file ~/.codex-dot-bridge-setup-key`

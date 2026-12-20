@@ -50,7 +50,7 @@ LAUNCH_LABEL = "local.codex-dot-bridge"
 PLIST = Path.home() / "Library/LaunchAgents" / f"{LAUNCH_LABEL}.plist"
 UNIT = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd/user/codex-dot-bridge.service"
 VERSION = "1.0.0"
-REPO_URL = "https://github.com/shashank03-dev/codex-dot-bridge"
+REPO_URL = "https://github.com/Frshashank/codex-dot-bridge"
 TUNNEL_CLIENT = "0.0.23"  # official OpenAI tunnel-client release, checked against these SHA-256 sums
 TUNNEL_SUMS = {"arm64": "5fb7d5e74b655c7223e7f42e8ed3eea2e3544be98bfff4b4dddcd3848df4f870",
                "x86_64": "f15338de9ec32acf76158603dd4e0d6a965c4880b73c96c54728965c90455eca"}
