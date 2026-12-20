@@ -2524,7 +2524,7 @@ def systemctl(*args):
     try:
         result = subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=45)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise SystemExit(f"Cannot run systemctl --user: {exc}. Use a Linux session with systemd, including on WSL2.")
+        raise SystemExit(f"Cannot run systemctl --user: {exc}. Use a Linux session with systemd.")
     if result.returncode:
         raise SystemExit(f"systemctl --user {' '.join(args)} failed: {result.stderr.strip()}. "
                          "Check that systemd is running for your user.")
@@ -2815,13 +2815,13 @@ def wait_until(check, what, timeout=None):
 def setup(name=None, tunnel_id=None, key_file=None, assume_yes=False):
     """Everything in order. Safe to run again: finished steps are skipped."""
     if sys.platform not in ("darwin", "linux"):
-        raise SystemExit("Use macOS or Linux. On Windows, run setup inside a WSL2 Linux distribution.")
+        raise SystemExit("Codex Dot Bridge runs on macOS and Linux.")
     if sys.version_info < (3, 9):
         raise SystemExit("Codex Dot Bridge needs Python 3.9 or newer.")
     if sys.platform == "linux":
         systemctl("show", "--property=Version")
         if not shutil.which("codex"):
-            raise SystemExit("Install Codex CLI in Linux and put codex on PATH. On WSL2 use the Linux CLI.")
+            raise SystemExit("Install the Codex CLI and put codex on your PATH.")
     HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
     cfg = load_config()
     print(f"Codex Dot Bridge {VERSION}: use your ChatGPT Dot as a model in Codex.\n")
@@ -2983,7 +2983,7 @@ USAGE = """Codex Dot Bridge: use your ChatGPT Dot as a model in Codex.
 
 def main(argv):
     if sys.platform == "win32":
-        raise SystemExit("Open Ubuntu in WSL2 and run python3 codex_dot_bridge.py there. See setup.md.")
+        raise SystemExit("Codex Dot Bridge runs on macOS and Linux.")
     os.umask(0o077)
     cmd, rest = (argv[1] if len(argv) > 1 else "help"), argv[2:]
     if cmd == "serve":

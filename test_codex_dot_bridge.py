@@ -2051,7 +2051,7 @@ class Setup(unittest.TestCase):
             download.assert_called_once()
 
     def test_linux_preflight_and_windows_guidance(self):
-        with mock.patch.object(bridge.sys, "platform", "win32"), self.assertRaisesRegex(SystemExit, "WSL2"):
+        with mock.patch.object(bridge.sys, "platform", "win32"), self.assertRaisesRegex(SystemExit, "macOS and Linux"):
             bridge.main(["bridge.py", "setup"])
         with mock.patch.object(bridge.sys, "platform", "linux"), mock.patch.object(bridge, "systemctl"), \
                 mock.patch.object(shutil, "which", return_value=None), self.assertRaisesRegex(SystemExit, "Codex CLI"):

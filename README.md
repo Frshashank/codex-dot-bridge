@@ -20,7 +20,7 @@ $nova-subagent Fix the failing tests in api/. Run pytest api/ until it passes, t
 
 On macOS, open Codex and select **Settings → Model Providers & Gateways → Nova → Set as current provider → Restart**, then pick `Nova (ChatGPT Dot)` in the model menu. Send tasks as usual. To go back, select your usual provider and restart.
 
-On Linux or Windows through WSL2, use the command setup prints. For Nova, run `codex -m nova-dot -c 'model_provider="nova"'`. Exit that session to return to your usual provider.
+On Linux, use the command setup prints. For Nova, run `codex -m nova-dot -c 'model_provider="nova"'`. Exit that session to return to your usual provider.
 
 ## Set up
 
@@ -30,8 +30,7 @@ Your settings, keys and history stay in your own folder, `~/.codex-dot-bridge`.
 
 ## What you need
 
-- **macOS** with the ChatGPT app, or **Linux** with Codex CLI, Git and a systemd user session. Open Codex once.
-- **Windows** uses [Ubuntu in WSL2](setup.md#windows-through-wsl2). Run both Codex and the bridge inside Ubuntu. The Windows host integration still needs testing. Native PowerShell setup is unsupported.
+- **macOS** with the ChatGPT app, or **Linux** with Codex CLI, Git and a systemd user session. Open Codex once. Windows is not supported.
 - Python 3.9 or newer. Check with `python3 --version`.
 - A ChatGPT account where you can create a Dot and add a custom plugin.
 - An OpenAI platform organization where you can create a tunnel (role: **Tunnels Read + Manage**) and an API key with **Tunnels Read + Use**.
