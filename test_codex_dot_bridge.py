@@ -2,7 +2,7 @@
 
 Only ChatGPT's side is simulated: the webhook receiver (FakeChatGPT) and the Dot's tool calls (Dot),
 which go over real HTTP to the relay's MCP endpoint exactly as tunnel-client forwards them.
-Run: python3 test_codex_dot_bridge.py  (macOS with the ChatGPT app's Codex installed)
+Run: python3 test_codex_dot_bridge.py  (macOS or Linux with Codex installed)
 """
 import base64
 import hashlib
@@ -36,7 +36,7 @@ os.environ["CODEX_HOME"] = str(ROOT / "unused-codex")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import codex_dot_bridge as bridge  # noqa: E402
 
-CODEX = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+CODEX = bridge.codex_bin()
 REAL_CACHE = Path.home() / ".codex/models_cache.json"
 bridge.MODELS_CACHE = REAL_CACHE
 CALLBACK = "https://chatgpt.com/backend-api/mcp/events/callback/abc123"
@@ -189,7 +189,8 @@ class RelayCase(unittest.TestCase):
         self.dot = Dot(self.port, self.cfg["dot_token"])
         self.codex_home = self.dir / "codex"
         self.codex_home.mkdir()
-        shutil.copy(REAL_CACHE, self.codex_home / "models_cache.json")
+        if REAL_CACHE.exists():
+            shutil.copy(REAL_CACHE, self.codex_home / "models_cache.json")
         (self.codex_home / "config.toml").write_text(
             f'model_provider = "pookie"\nmodel = "{bridge.MODEL_SLUG}"\nsandbox_mode = "workspace-write"\n\n'
             + bridge.provider_block(self.cfg))
@@ -256,7 +257,7 @@ class RelayCase(unittest.TestCase):
     def codex_exec(self, prompt):
         return subprocess.Popen([CODEX, "exec", "--json", "--skip-git-repo-check", "-C", str(self.repo), prompt],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                env=dict(os.environ, CODEX_HOME=str(self.codex_home)))
+                                env=dict(os.environ, CODEX_HOME=str(self.codex_home)), umask=0o022)
 
     def raw_responses(self, headers=None, body=None, token=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=120)
@@ -993,7 +994,7 @@ class Native(RelayCase):
     def test_native_tools_without_a_models_cache(self):
         # Seen on a fresh Codex home with no OpenAI sign-in: no models_cache.json, so the bridge's own model entry is
         # used. It must still make Codex offer its tools, or every command falls back outside Codex's permission mode.
-        (self.codex_home / "models_cache.json").unlink()
+        (self.codex_home / "models_cache.json").unlink(missing_ok=True)
         bridge.MODELS_CACHE = self.dir / "missing.json"
         try:
             app, tid, _, job = self.start()
@@ -1721,7 +1722,7 @@ class Daemon(unittest.TestCase):
         try:
             key = self.home / "key.txt"
             key.write_text("sk-proj-" + "x" * 40 + "\n")
-            with mock.patch.object(bridge, "launchctl") as launch:
+            with mock.patch.object(bridge, "launchctl") as launch, mock.patch.object(bridge.sys, "platform", "darwin"):
                 bridge.connect("tunnel_" + "b" * 32, str(key))
             launch.assert_called_once()
             self.assertEqual((self.home / "secrets/tunnel-key").read_text(), "sk-proj-" + "x" * 40)
@@ -1956,11 +1957,14 @@ class Setup(unittest.TestCase):
         real_run = subprocess.run
 
         def run(cmd, *a, **k):  # the browser and the clipboard stay untouched
+            if cmd[0] == "xattr" and not shutil.which("xattr"):
+                return subprocess.CompletedProcess(cmd, 0)
             if cmd[0] in ("open", "pbcopy"):
                 self.opened.append(cmd[0] if cmd[0] == "pbcopy" else cmd[1])
                 return subprocess.CompletedProcess(cmd, 0, "", "")
             return real_run(cmd, *a, **k)
-        self.patches = [mock.patch.object(bridge.subprocess, "run", side_effect=run),
+        self.patches = [mock.patch.object(bridge.sys, "platform", "darwin"),
+                        mock.patch.object(bridge.subprocess, "run", side_effect=run),
                         mock.patch.object(bridge, "launchctl", side_effect=lambda *a: self.launch.append(a) or
                                           subprocess.CompletedProcess(a, 0, "", ""))]
         for patch in self.patches:
@@ -1971,6 +1975,88 @@ class Setup(unittest.TestCase):
             patch.stop()
         bridge.HOME, bridge.CODEX_CONFIG, bridge.PLIST, bridge.TUNNEL_SUMS = self.saved
         bridge.apply_names({})
+
+    def test_linux_setup_service_restart_and_remove(self):
+        unit = self.dir / "systemd/user/codex-dot-bridge.service"
+        original = bridge.CODEX_CONFIG.read_text()
+        with mock.patch.object(bridge.sys, "platform", "linux"), mock.patch.object(bridge, "UNIT", unit), \
+                mock.patch.object(bridge, "systemctl") as service, mock.patch.object(bridge, "relay_up", return_value=True), \
+                mock.patch.object(bridge, "install_tunnel_client", return_value=False), mock.patch("builtins.print"):
+            with mock.patch.object(sys.stdin, "isatty", return_value=False), self.assertRaisesRegex(SystemExit, "--tunnel-id"):
+                bridge.setup("Bean")
+            cfg = bridge.load_config()
+            self.assertIn(bridge.provider_block(cfg), bridge.CODEX_CONFIG.read_text())
+            self.assertIn(str(bridge.HOME / "codex_dot_bridge.py"), unit.read_text())
+            self.assertTrue(bridge.checks(cfg)[0][0][0])
+            self.assertIn("journalctl --user", bridge.service_log())
+            self.assertNotIn(cfg["codex_token"], unit.read_text())
+            self.assertIn(mock.call("enable", unit.name), service.call_args_list)
+            self.assertEqual(service.call_args, mock.call("restart", unit.name))
+            service.reset_mock()
+            bridge.save_tunnel("tunnel_" + "b" * 32, "sk-" + "x" * 40)
+            service.assert_called_once_with("restart", unit.name)
+            bridge.uninstall()
+            self.assertIn(mock.call("disable", "--now", unit.name), service.call_args_list)
+            self.assertFalse(unit.exists())
+            self.assertEqual(bridge.CODEX_CONFIG.read_text().strip(), original.strip())
+            self.assertEqual(self.launch, [])
+
+    def test_linux_preflight_does_not_install_without_user_service(self):
+        with mock.patch.object(bridge.sys, "platform", "linux"), \
+                mock.patch.object(bridge.subprocess, "run", side_effect=FileNotFoundError), \
+                self.assertRaisesRegex(SystemExit, "systemd"):
+            bridge.setup("Bean")
+        self.assertFalse(bridge.HOME.exists())
+
+    def test_linux_setup_prints_the_headless_steps(self):
+        key = self.dir / "key"
+        key.write_text("sk-" + "x" * 40)
+        unit = self.dir / "codex-dot-bridge.service"
+        with mock.patch.object(bridge.sys, "platform", "linux"), mock.patch.object(bridge, "UNIT", unit), \
+                mock.patch.object(bridge, "systemctl"), mock.patch.object(sys.stdin, "isatty", return_value=False), \
+                mock.patch.object(bridge, "install_tunnel_client"), mock.patch.object(bridge, "relay_up", return_value=True), \
+                mock.patch.object(bridge, "tunnel_ready", return_value=True), mock.patch("builtins.print") as out:
+            self.assertEqual(bridge.setup("Bean", "tunnel_" + "b" * 32, str(key)), 1)
+        said = "\n".join(str(c.args[0]) for c in out.call_args_list if c.args)
+        self.assertIn("Bean Bridge", said)
+        self.assertIn("Subscribe to the bean.task.queued", said)
+        self.assertIn("""codex -m bean-dot -c 'model_provider="bean"'""", said)
+        self.assertNotIn(key.read_text(), said)
+        self.assertFalse(self.opened)
+
+    def test_systemctl_failure_reports_the_failed_command(self):
+        failure = subprocess.CompletedProcess([], 1, "", "Failed to connect to bus")
+        with mock.patch.object(subprocess, "run", return_value=failure), \
+                self.assertRaisesRegex(SystemExit, "systemctl --user restart .*Failed to connect to bus"):
+            bridge.systemctl("restart", bridge.UNIT.name)
+
+    def test_linux_downloads_the_matching_runtime(self):
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("tunnel-client-runtime", b"test")
+        data = buf.getvalue()
+        for arch, expected in (("x86_64", "amd64"), ("aarch64", "arm64")):
+            with mock.patch.object(bridge.sys, "platform", "linux"), mock.patch.object(os, "uname") as uname, \
+                    mock.patch.dict(bridge.LINUX_SUMS, {arch: hashlib.sha256(data).hexdigest()}):
+                uname.return_value.machine = arch
+                download = mock.Mock(return_value=data)
+                self.assertTrue(bridge.install_tunnel_client(download))
+                self.assertTrue(download.call_args.args[0].endswith(f"-linux-{expected}.zip"))
+                (bridge.HOME / "bin/tunnel-client").unlink()
+        with mock.patch.object(bridge.sys, "platform", "linux"), mock.patch.object(os, "uname") as uname:
+            uname.return_value.machine = "unsupported"
+            with self.assertRaisesRegex(SystemExit, "unsupported"):
+                bridge.install_tunnel_client(download)
+            download.assert_called_once()
+
+    def test_linux_preflight_and_windows_guidance(self):
+        with mock.patch.object(bridge.sys, "platform", "win32"), self.assertRaisesRegex(SystemExit, "WSL2"):
+            bridge.main(["bridge.py", "setup"])
+        with mock.patch.object(bridge.sys, "platform", "linux"), mock.patch.object(bridge, "systemctl"), \
+                mock.patch.object(shutil, "which", return_value=None), self.assertRaisesRegex(SystemExit, "Codex CLI"):
+            bridge.setup("Bean")
+        self.assertFalse(bridge.HOME.exists())
 
     def test_restart_waits_for_launchd_to_let_go(self):
         # Seen live: bootstrap right after bootout fails with error 5 until launchd has removed the old bridge.
@@ -2275,7 +2361,7 @@ class Setup(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 bridge.setup("Bean", "nope", str(key))
         self.assertFalse((bridge.HOME / "secrets/tunnel-key").exists())
-        with mock.patch.object(bridge.sys, "platform", "linux"), self.assertRaises(SystemExit):
+        with mock.patch.object(bridge.sys, "platform", "freebsd"), self.assertRaises(SystemExit):
             bridge.setup("Bean")
         bridge.CODEX_CONFIG.write_text("[model_providers.bean]\nname = 'mine'\n")
         bridge.apply_names({"name": "Bean"})

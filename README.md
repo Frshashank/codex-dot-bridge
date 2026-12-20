@@ -2,7 +2,7 @@
 
 **Before setup, you need an active ChatGPT subscription or workspace plan with [Dot access](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot).** A tunnel API key alone is not enough.
 
-Use your ChatGPT **Dot** inside **Codex** on your Mac. Keep your usual Codex model and hand coding tasks to your Dot, or pick your Dot as the main model. The bridge runs on your Mac and reaches your Dot through an OpenAI tunnel.
+Use your ChatGPT **Dot** inside **Codex** on your computer. Keep your usual Codex model and hand coding tasks to your Dot, or pick your Dot as the main model. The bridge runs on your computer and reaches your Dot through an OpenAI tunnel.
 
 ## Two ways to use your Dot in Codex
 
@@ -18,7 +18,9 @@ $nova-subagent Fix the failing tests in api/. Run pytest api/ until it passes, t
 
 ### 2. Use your Dot as the main model
 
-In Codex: **Settings → Model Providers & Gateways → Nova → Set as current provider → Restart**, then pick `Nova (ChatGPT Dot)` in the model menu. Send tasks as usual. To go back, select your usual provider and restart.
+On macOS, open Codex and select **Settings → Model Providers & Gateways → Nova → Set as current provider → Restart**, then pick `Nova (ChatGPT Dot)` in the model menu. Send tasks as usual. To go back, select your usual provider and restart.
+
+On Linux or Windows through WSL2, use the command setup prints. For Nova, run `codex -m nova-dot -c 'model_provider="nova"'`. Exit that session to return to your usual provider.
 
 ## Set up
 
@@ -28,7 +30,8 @@ Your settings, keys and history stay in your own folder, `~/.codex-dot-bridge`.
 
 ## What you need
 
-- A Mac with the ChatGPT app (it includes Codex), opened at least once.
+- **macOS** with the ChatGPT app, or **Linux** with Codex CLI, Git and a systemd user session. Open Codex once.
+- **Windows** uses [Ubuntu in WSL2](setup.md#windows-through-wsl2). Run both Codex and the bridge inside Ubuntu. The Windows host integration still needs testing. Native PowerShell setup is unsupported.
 - Python 3.9 or newer. Check with `python3 --version`.
 - A ChatGPT account where you can create a Dot and add a custom plugin.
 - An OpenAI platform organization where you can create a tunnel (role: **Tunnels Read + Manage**) and an API key with **Tunnels Read + Use**.
@@ -43,16 +46,16 @@ cd ~/codex-dot-bridge
 python3 codex_dot_bridge.py setup
 ```
 
-Setup asks for what it needs and opens each page for you. [setup.md](setup.md) explains each step in detail.
+Setup prints the steps. On macOS it also opens the setup pages. [setup.md](setup.md) explains each step in detail.
 
 1. **Your Dot's name**, as it appears in ChatGPT.
 2. **Codex**: it checks that `~/.codex` exists, so open Codex once before setup.
 3. **The bridge**: it installs it as a background service (listening on 127.0.0.1 only) and adds it to Codex as a model provider. It downloads OpenAI's `tunnel-client` and checks its SHA-256 first. It also adds the Codex skill `$<name>-subagent` (see [Your Dot as a subagent](#your-dot-as-a-subagent)).
 4. **The tunnel**: create one on the OpenAI platform, then paste its ID and an API key. The key is typed hidden, stored with mode 600, and never shown or logged.
 5. **The ChatGPT plugin**: add a custom MCP server that uses the tunnel. Setup prints the exact settings.
-6. **The subscriptions**: setup copies one message to your clipboard. Paste it into a chat with your Dot. It asks your Dot for one subscription per lane, because ChatGPT runs the tasks of one subscription one at a time, and to save a standing rule that keeps follow-ups fast.
+6. **The subscriptions**: copy the message setup prints. On macOS setup also copies it to your clipboard. Paste it into a chat with your Dot. It asks your Dot for one subscription per lane, because ChatGPT runs the tasks of one subscription one at a time, and to save a standing rule that keeps follow-ups fast.
 
-To use the Dot as your main model, open Codex and go to **Settings → Model Providers & Gateways → your Dot → Set as current provider → Restart**, and pick your Dot in the model menu.
+On macOS, to use the Dot as your main model, open Codex and go to **Settings → Model Providers & Gateways → your Dot → Set as current provider → Restart**, and pick your Dot in the model menu.
 
 Something not working? Run:
 
@@ -122,15 +125,15 @@ Then review each diff and tell me which ones are ready.
 - **Messages you add mid-turn.** Your Dot gets them, and the bridge won't let it finish without seeing them. It usually asks you to confirm before acting on one, because it arrives inside a tool result. Answer in the Codex chat.
 - **Stop during a running action.** If you press Stop while an action runs, the task ends when you send your next message in that chat. If you send nothing, it ends after 15 minutes. Until then, new chats in that project wait for it.
 - **Direct writes.** Files over 400 KB, binary files and files with Windows line endings skip the diff: the bridge writes them directly. `list_files`, `search` and `read_file` also run on the bridge, outside your Codex permission mode.
-- **Tested with:** Codex 0.178 in the ChatGPT app. If a Codex version doesn't offer its own tools, the bridge runs the tools itself.
+- **Tested with:** Codex 0.178.0-alpha.5 in the Mac app and Ubuntu 24.04 CLI. If a Codex version doesn't offer its own tools, the bridge runs the tools itself.
 
 ## Security and privacy
 
 - **Local only.** The bridge listens on 127.0.0.1 and refuses browsers and DNS-rebinding requests. Codex and the tunnel each prove themselves with their own secret token.
 - **Signed events, safe callbacks.** Events are signed (Standard Webhooks) and sent only to OpenAI or ChatGPT addresses over verified HTTPS. Redirects and private addresses are refused.
 - **Your key.** The bridge stores the tunnel key in `~/.codex-dot-bridge/secrets` (mode 600) and gives it to the tunnel client by file path, never on a command line or in a log. A key pasted into a chat stays in that chat's history.
-- **What your Dot can reach.** Your Dot runs commands on your Mac as your user, so treat it like any agent you let run commands. The bridge's own file tools refuse its secrets folder and Codex's `auth.json` and `config.toml`, but a command can read any file your user can.
-- **Your data.** Tasks and their progress stay on your Mac for 30 days in `~/.codex-dot-bridge/state.sqlite`. Project notes, task handoffs and delegated tasks (`~/.codex-dot-bridge/delegated`, with their text, answers and logs) stay until you delete them. The log holds metadata only.
+- **What your Dot can reach.** Your Dot runs commands on your computer as your user, so treat it like any agent you let run commands. The bridge's own file tools refuse its secrets folder and Codex's `auth.json` and `config.toml`, but a command can read any file your user can.
+- **Your data.** Tasks and their progress stay on your computer for 30 days in `~/.codex-dot-bridge/state.sqlite`. Project notes, task handoffs and delegated tasks (`~/.codex-dot-bridge/delegated`, with their text, answers and logs) stay until you delete them. The log holds metadata only.
 
 ## Tests
 
@@ -138,7 +141,7 @@ Then review each diff and tell me which ones are ready.
 python3 test_codex_dot_bridge.py
 ```
 
-The tests drive the real Codex (`codex exec` and the app-server the desktop app uses), real HTTP, real files and real commands. The tests simulate ChatGPT. Setup tests also simulate launchd, browser and clipboard actions. They take about 2 minutes and need the ChatGPT app installed.
+The tests drive the real Codex (`codex exec` and the app-server the desktop app uses), real HTTP, real files and real commands. The tests simulate ChatGPT. Setup tests simulate service control, browser and clipboard actions. Install Codex, Git and OpenSSL first.
 
 ## License
 
