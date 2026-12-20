@@ -709,6 +709,27 @@ class Protocol(RelayCase):
         self.assertTrue(err)
         self.assertIn("KeyError", content[0]["text"])
 
+
+    def test_cancel_ends_a_delegated_turn_at_once(self):
+        # Seen in review: after cancel killed codex exec, the job stayed active for up to 15 min and held the project.
+        self.dot.subscribe(self.fake)
+        meta = {"request_kind": "turn", "agent_name": "/root", "thread_id": "th-1", "turn_id": "t1"}
+        thread = threading.Thread(target=lambda: self.raw_responses({"x-codex-turn-metadata": json.dumps(meta)}))
+        thread.start()
+        job = self.fake.wait(1)["data"]["job_id"]
+
+        def post(token, body):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            conn.request("POST", "/cancel", json.dumps(body).encode(),
+                         {"Content-Type": "application/json", bridge.CODEX_HEADER: token})
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read() or b"{}")
+        self.assertEqual(post("wrong", {"session": "th-1"})[0], 401)
+        self.assertEqual(self.job(job)["state"], "queued")
+        self.assertEqual(post(self.cfg["codex_token"], {"session": "th-1"}), (200, {"cancelled": 1}))
+        self.assertEqual(self.job(job)["state"], "cancelled")
+        self.assertTrue(bridge.bridge_cancel(self.cfg, "th-1") is True)  # the CLI's client, nothing left to end
+        thread.join(30)
     def test_http_edges(self):
         def raw(method, path, body=None, headers=None):
             conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
@@ -814,6 +835,14 @@ class Tools(RelayCase):
                 _, err, content = self.dot.call(tool, job_id=job, path=str(path), **extra)
                 self.assertTrue(err, (tool, path))
                 self.assertIn("secrets", content[0]["text"])
+        (self.repo / "link.json").symlink_to(bridge.HOME / "config.json")
+        for path in (str(bridge.HOME.parent), str(self.repo)):
+            found, err, content = self.dot.call("search", job_id=job, path=path, pattern="dot_token|sk-secret")
+            self.assertNotIn(self.cfg["dot_token"], json.dumps(content))
+            self.assertNotIn("sk-secret", json.dumps(content))
+            listed = json.dumps(self.dot.call("list_files", job_id=job, path=path)[2])
+            self.assertNotIn("tunnel-key", listed)
+            self.assertNotIn("link.json", listed)
         (bridge.HOME / "files/x").mkdir(parents=True, exist_ok=True)
         (bridge.HOME / "files/x/note.txt").write_text("attached")  # files the user attached stay readable
         self.assertFalse(self.dot.call("read_file", job_id=job, path=str(bridge.HOME / "files/x/note.txt"))[1])
@@ -1717,6 +1746,7 @@ args = sys.argv[1:]
 out, cwd = args[args.index("-o") + 1], args[args.index("-C") + 1]
 assert args[0] == "exec" and args[-1] == "-" and 'model_provider="%s"' % os.environ["FAKE_PROVIDER"] in args, args
 open(os.environ["FAKE_ARGS"], "w").write("\n".join(args))
+print('{"type":"thread.started","thread_id":"th-%s"}' % os.path.basename(os.path.dirname(out)), flush=True)
 task = sys.stdin.read()
 print("log line for: " + task.splitlines()[0])
 if task.startswith("SLEEP"):
@@ -1788,7 +1818,10 @@ class Delegate(unittest.TestCase):
         self.assertIn(f"Task {task} failed (the bridge ended it)", said)
         self.assertIn("isn't connected", said)
         task = self.started(self.run_cli(bridge.delegate, "SLEEP 60", str(self.repo))[1])
-        code, said = self.run_cli(bridge.cancel, [task])
+        time.sleep(1)  # the thread id is printed as the task starts
+        with mock.patch.object(bridge, "bridge_cancel", return_value=True) as told:
+            code, said = self.run_cli(bridge.cancel, [task])
+        told.assert_called_once_with(mock.ANY, f"th-{task}")  # the bridge ends the turn now, not 15 min later
         self.assertEqual(code, 0)
         self.assertIn(f"Cancelled task {task}", said)
         self.assertIn(f"Task {task} cancelled", self.run_cli(bridge.wait, [task], timeout=30)[1])
@@ -1797,6 +1830,33 @@ class Delegate(unittest.TestCase):
         time.sleep(3)  # the report is read later than the task ended
         said = self.run_cli(bridge.wait, [task], timeout=30)[1]
         self.assertLess(int(re.search(r"done in (\d+) s", said).group(1)), 3)
+
+    def test_wait_fails_tasks_when_the_bridge_stays_down(self):
+        # Seen in review: the bridge died mid-task, codex exec kept reconnecting and wait said "Still running" forever.
+        task = self.started(self.run_cli(bridge.delegate, "SLEEP 60", str(self.repo))[1])
+        with mock.patch.object(bridge, "relay_up", return_value=False), mock.patch.object(bridge, "BRIDGE_DOWN_S", 1):
+            started = time.time()
+            said = self.run_cli(bridge.wait, [task], timeout=60)[1]
+        self.assertLess(time.time() - started, 15)
+        self.assertIn(f"Task {task} failed (the bridge stopped)", said)
+
+    def test_sandbox_limits_never_crash_wait_or_cancel(self):
+        # Seen in review: inside the Codex sandbox ps is blocked, and wait and cancel crashed with PermissionError.
+        task = self.started(self.run_cli(bridge.delegate, "SLEEP 30", str(self.repo))[1])
+        with mock.patch.object(bridge.subprocess, "run", side_effect=PermissionError(1, "Operation not permitted", "ps")):
+            self.assertIsNone(bridge._outcome(bridge.HOME / "delegated" / task))  # unknown counts as still running
+        with mock.patch.object(bridge.os, "killpg", side_effect=PermissionError(1, "Operation not permitted")), \
+                mock.patch.object(bridge, "bridge_cancel", return_value=False):
+            code, said = self.run_cli(bridge.cancel, [task])
+        self.assertEqual(code, 1)
+        self.assertIn("outside the Codex sandbox", said)
+        self.run_cli(bridge.cancel, [task])
+
+    def test_user_sandbox_reads_only_the_top_level(self):
+        for text, chosen in (('sandbox_mode = "read-only"\n', True), ('[profiles.fast]\nsandbox_mode = "read-only"\n', False),
+                             ('model = "x"\n\n[profiles.fast]\nsandbox_mode = "read-only"\n', False), ("", False)):
+            bridge.CODEX_CONFIG.write_text(text)
+            self.assertIs(bridge.user_sandbox(), chosen, text)
 
     def test_delegate_explains_what_blocks_it(self):
         self.up.stop()
@@ -1983,7 +2043,7 @@ class Setup(unittest.TestCase):
             self.assertTrue(bridge.write_skill())
         text = skill.read_text()
         self.assertTrue(text.startswith("---\nname: bean-subagent\ndescription: "))
-        self.assertIn(bridge.cli("delegate") + ' --cwd "<project folder>" <<\'TASK\'', text)
+        self.assertIn(bridge.cli("delegate") + ' --cwd "<project folder>" <<\'END_OF_TASK\'', text)
         self.assertIn(bridge.cli("wait") + " <task ID> <task ID>", text)
         self.assertIn(bridge.cli("cancel"), text)
         self.assertIn("Don't\nwrite the code yourself.", text)
@@ -2041,6 +2101,7 @@ class Setup(unittest.TestCase):
             self.assertIn("reserved", bridge.name_problem(reserved), reserved)
         self.assertIsNone(bridge.name_problem("Nova 🐶"))
         self.assertIn("letter or digit", bridge.name_problem("!!!"))
+        self.assertIn("letter or digit", bridge.name_problem("Nova\x7f"))  # TOML can't hold control characters
         with mock.patch("builtins.print"), self.assertRaises(SystemExit) as refused:
             bridge.setup("OpenAI", "tunnel_" + "t" * 32, str(self.dir / "nokey"))
         self.assertIn("reserved", str(refused.exception))
@@ -2061,6 +2122,9 @@ class Setup(unittest.TestCase):
         self.assertIn("switch", str(refused.exception))
         self.assertEqual(json.loads((bridge.HOME / "config.json").read_text())["name"], "Bean")  # nothing changed
         bridge.CODEX_CONFIG.write_text(bridge.CODEX_CONFIG.read_text().replace('model_provider = "bean"\n', ""))
+        relay = bridge.Relay(bridge.load_config())
+        relay.db.execute("INSERT INTO subs (id, url, secret, expires, lane) VALUES ('s1','u','x',?,1)", (time.time() + 9e5,))
+        relay.db.close()
         key = self.dir / "key.txt"
         key.write_text("sk-proj-" + "k" * 40)
         with mock.patch.object(bridge, "install_tunnel_client", return_value=True), \
@@ -2069,9 +2133,23 @@ class Setup(unittest.TestCase):
                 mock.patch.object(bridge, "codex_bin", return_value="/x/codex"), mock.patch("builtins.print"):
             bridge.setup("Nova", "tunnel_" + "t" * 32, str(key))
         self.assertFalse(old_skill.exists())  # the old name's skill is gone
+        with sqlite3.connect(bridge.HOME / "state.sqlite") as db:  # bean.task.queued subscriptions don't get nova events
+            self.assertEqual(db.execute("SELECT count(*) FROM subs").fetchone()[0], 0)
         self.assertTrue((bridge.CODEX_CONFIG.parent / "skills/nova-subagent/SKILL.md").exists())
         self.assertIn("[model_providers.nova]", bridge.CODEX_CONFIG.read_text())
         self.assertNotIn("[model_providers.bean]", bridge.CODEX_CONFIG.read_text())
+
+    def test_doctor_says_when_it_runs_inside_the_codex_sandbox(self):
+        # Seen in review: the setup agent ran doctor in the sandbox (no network) and saw ✗ on a healthy install.
+        bridge.HOME.mkdir(parents=True)
+        (bridge.HOME / "config.json").write_text(json.dumps({"name": "Bean", "port": 9}))  # never the live bridge
+        with mock.patch.dict(os.environ, {"CODEX_SANDBOX": "seatbelt"}), mock.patch("builtins.print") as printed:
+            self.assertEqual(bridge.doctor(), 1)
+        said = "\n".join(str(c[0][0]) for c in printed.call_args_list if c[0])
+        self.assertIn("inside the Codex sandbox", said)
+        with mock.patch.dict(os.environ, {"CODEX_SANDBOX": "seatbelt"}), mock.patch("builtins.print") as printed:
+            bridge.status()
+        self.assertTrue(json.loads(printed.call_args[0][0])["inside_codex_sandbox"])
 
     def test_scripted_setup_never_waits_for_typing(self):
         # Seen in review: a scripted rerun with the tunnel down crashed with EOFError at the Tunnel ID question.
@@ -2090,6 +2168,13 @@ class Setup(unittest.TestCase):
         # connect with the key itself instead of a key file: the key is never echoed back
         with self.assertRaises(SystemExit) as bad:
             bridge.connect("tunnel_" + "t" * 32, "sk-proj-" + "s" * 40)
+        self.assertNotIn("sk-proj-", str(bad.exception))
+        self.assertIn("key file", str(bad.exception))
+        with mock.patch.object(bridge, "install_tunnel_client", return_value=False), \
+                mock.patch.object(bridge, "relay_up", return_value=True), \
+                mock.patch.object(bridge, "tunnel_ready", return_value=False), \
+                mock.patch("builtins.print"), self.assertRaises(SystemExit) as bad:
+            bridge.setup("Bean", "tunnel_" + "u" * 32, "sk-proj-" + "s" * 40)
         self.assertNotIn("sk-proj-", str(bad.exception))
         self.assertIn("key file", str(bad.exception))
 

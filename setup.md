@@ -88,6 +88,8 @@ Setup asks for your Dot's name, the tunnel ID and the API key. You type the key 
 
 **You now have:** a running bridge, connected to the tunnel. Setup now waits for steps 3 and 4. Leave the window open.
 
+Setup's own screen numbers its steps 1/6 to 6/6. Its step 5/6 is step 3 below (the plugin), and its step 6/6 is step 4 below (the subscriptions).
+
 ## Step 3. Add the plugin in ChatGPT
 
 **Why:** the plugin gives your Dot the bridge's tools (get the task, run commands, ask you, finish).
@@ -145,7 +147,7 @@ Use $nova-subagent for these 3 tasks at the same time, each in its own git workt
 Review each result when it finishes and tell me which ones are ready.
 ```
 
-Your model starts each task with `delegate`, then waits with one blocking `wait` command that costs it almost no tokens. When a task finishes, it reviews the result and sends fixes back to your Dot. With Codex's default permissions, Codex asks you to approve each `delegate` and `wait` command, because they start or read work outside the sandbox. The approval card can also always allow them.
+Your model starts each task with `delegate`, then waits with one blocking `wait` command that costs it almost no tokens. When a task finishes, it reviews the result and sends fixes back to your Dot. Your Dot works in Codex's `workspace-write` sandbox: it can change files in the project folder but has no network and can't make git commits, so your model commits after its review. With Codex's default permissions, Codex asks you to approve each `delegate` and `wait` command, because they start or read work outside the sandbox. The approval card can also always allow them.
 
 **Or use your Dot as the main model.** In Codex: **Settings → Model Providers & Gateways → Nova → Set as current provider → Restart**, then pick `Nova (ChatGPT Dot)` in the model menu. Your Dot gets every message, asks questions as question cards, and streams its progress. To go back, select your usual provider and restart.
 
@@ -155,7 +157,9 @@ Your model starts each task with `delegate`, then waits with one blocking `wait`
 
 You are a Codex agent and the user asked you to set up Codex Dot Bridge with the prompt from Option A. Do these steps in order. After each step, check its result before you go on. Never print, echo or log the API key, and never put it in a command line.
 
-1. **Check for an existing install.** Run `python3 ~/.codex-dot-bridge/codex_dot_bridge.py doctor` if that file exists. If `~/Library/LaunchAgents/local.codex-dot-bridge.plist` exists, read its `CODEX_DOT_BRIDGE_HOME`. A Mac user can run only one bridge. If a working install for a different Dot exists, ask the user before you replace it. If it is for the same Dot and healthy, skip to step 5.
+Run every `codex_dot_bridge.py` command (`setup`, `doctor`, `status`, `delegate`, `wait`, `cancel`) outside the Codex sandbox, and ask the user to approve it. Inside the sandbox the network is off: `doctor` then shows `✗` on a healthy install, and setup can't install anything.
+
+1. **Check for an existing install.** Run `python3 ~/.codex-dot-bridge/codex_dot_bridge.py doctor` if that file exists. If `~/Library/LaunchAgents/local.codex-dot-bridge.plist` exists, read its `CODEX_DOT_BRIDGE_HOME`. A Mac user can run only one bridge. If a working install for a different Dot exists, ask the user before you replace it. If it is for the same Dot and every `doctor` line shows `✓`, skip to step 7.
 2. **Get the code.** If `~/codex-dot-bridge` is a clone of the repo, run `git -C ~/codex-dot-bridge pull`. Otherwise run `git clone https://github.com/shashank03-dev/codex-dot-bridge ~/codex-dot-bridge`.
 3. **Store the key for setup.** Write the API key with your file tool to `~/.codex-dot-bridge-setup-key` (one line, the key only). Then run `chmod 600 ~/.codex-dot-bridge-setup-key`.
 4. **Run setup.** Run this outside the sandbox (it installs a launch agent and edits `~/.codex/config.toml`), with the user's values quoted:
@@ -166,9 +170,9 @@ You are a Codex agent and the user asked you to set up Codex Dot Bridge with the
 7. **Real test.** Make a test repo: `mkdir -p /tmp/cdb-test && git -C /tmp/cdb-test init -q`. Start a task on the Dot (outside the sandbox):
 
    ```sh
-   python3 ~/.codex-dot-bridge/codex_dot_bridge.py delegate --cwd /tmp/cdb-test <<'TASK'
+   python3 ~/.codex-dot-bridge/codex_dot_bridge.py delegate --cwd /tmp/cdb-test <<'END_OF_TASK'
    Create test_bridge_demo.py with one unittest that checks 7 + 5 equals 12. Run python3 -m unittest test_bridge_demo and report the exit code and output.
-   TASK
+   END_OF_TASK
    ```
 
    It prints a task ID. Run `python3 ~/.codex-dot-bridge/codex_dot_bridge.py wait <task ID>` with a timeout of at least 25 minutes. Check that it reports `done`, then run `python3 -m unittest test_bridge_demo` in `/tmp/cdb-test` yourself and compare.
@@ -178,7 +182,7 @@ You are a Codex agent and the user asked you to set up Codex Dot Bridge with the
 ## Replace the API key
 
 1. Create a new key as in step 1.
-2. In Terminal, run the command below and paste the new key at the hidden prompt:
+2. In Terminal, run the command below with your tunnel ID (it starts with `tunnel_`; find it on the Tunnels page or in `~/.codex-dot-bridge/config.json`). Paste the new key at the hidden prompt:
 
 ```sh
 python3 ~/.codex-dot-bridge/codex_dot_bridge.py connect tunnel_REPLACE_ME

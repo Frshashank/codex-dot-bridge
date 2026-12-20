@@ -212,7 +212,7 @@ RESERVED_PROVIDERS = {"openai", "ollama", "lmstudio", "lm-studio"}  # Codex refu
 
 def name_problem(name):
     """Why a Dot name can't be used, or None."""
-    if not re.search(r"[A-Za-z0-9]", name or "") or len(name) > 40:
+    if not re.search(r"[A-Za-z0-9]", name or "") or len(name) > 40 or any(ord(c) < 32 or ord(c) == 127 for c in name):
         return "Use 1-40 characters with at least one letter or digit."
     if slug(name) in RESERVED_PROVIDERS:
         return f"'{name}' is reserved for a built-in Codex provider. Pick another name (for example '{name} Dot')."
@@ -607,6 +607,17 @@ class Relay:
                 self.db.execute("UPDATE jobs SET delivery='failed' WHERE id=?", (job_id,))
                 self._end(job_id, "failed", "error", f"Couldn't reach {NAME}: the event delivery failed. "
                           f"Run `{cli('doctor')}`, then send the message again.")
+
+    def cancel_session(self, session):
+        with self.cond:
+            rows = [r[0] for r in self.db.execute("SELECT id FROM jobs WHERE session=? AND state IN ('queued','active')",
+                                                  (session,))]
+            for job_id in rows:
+                self._end(job_id, "cancelled", "error", "Stopped in Codex.")
+            self.cond.notify_all()
+        if rows:
+            log("cancelled", session=session, jobs=len(rows))
+        return len(rows)
 
     def detach(self, job_id):
         with self.cond:
@@ -1037,10 +1048,7 @@ class Relay:
             raise ToolError("path is required.")
         p = Path(path).expanduser()
         p = p if p.is_absolute() else Path(job["cwd"]) / p
-        real = p.resolve()
-        codex = CODEX_CONFIG.parent.resolve()
-        shared = inside(real, (HOME / "files").resolve())  # images and files the user attached in Codex
-        if inside(real, HOME.resolve()) and not shared or real in (codex / "auth.json", CODEX_CONFIG.resolve()):
+        if is_secret(p):
             raise ToolError("That path holds the bridge's or Codex's secrets. Bridge file tools can't open it.")
         return p
 
@@ -1258,6 +1266,9 @@ class Relay:
                     break
         if pattern:
             names = [n for n in names if fnmatch.fnmatch(n, pattern) or fnmatch.fnmatch(Path(n).name, pattern)]
+        # Never list or search the bridge's secrets: not below a parent folder, and not through a symlink.
+        risky = any(inside(p, root.resolve()) for p in (HOME.resolve(), CODEX_CONFIG.parent.resolve()))
+        names = [n for n in names if not ((risky or os.path.islink(root / n)) and is_secret(root / n))]
         return root, names
 
     def list_files(self, args):
@@ -1565,6 +1576,14 @@ def project_root(cwd):
     except (OSError, subprocess.TimeoutExpired):
         pass
     return str(Path(cwd).expanduser().resolve())
+
+
+def is_secret(path):
+    """The bridge's own folder (except files the user attached in Codex) and Codex's auth.json and config.toml."""
+    real = Path(path).resolve()
+    if inside(real, HOME.resolve()) and not inside(real, (HOME / "files").resolve()):
+        return True
+    return real in (CODEX_CONFIG.parent.resolve() / "auth.json", CODEX_CONFIG.resolve())
 
 
 def inside(path, root):
@@ -1876,6 +1895,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, out) if out else self.reply(202)
             out = mcp(relay, msg)
             return self.reply(202) if out is None else self.reply(200, out)
+        if path == "/cancel":  # `cancel` for a delegated task: end its Codex session's turn now, as Stop does
+            if not same(self.headers.get(CODEX_HEADER, ""), relay.cfg["codex_token"]):
+                return self.reply(401, {"error": "unauthorized"})
+            msg = self.body(4096)
+            if msg is None:
+                return
+            session = msg.get("session") if isinstance(msg, dict) else None
+            if not isinstance(session, str) or not session:
+                return self.reply(400, {"error": "session is required"})
+            return self.reply(200, {"cancelled": relay.cancel_session(session)})
         if path == "/v1/responses":
             if not same(self.headers.get(CODEX_HEADER, ""), relay.cfg["codex_token"]):
                 return self.reply(401, {"error": {"message": f"Codex Dot Bridge token mismatch. Run `{cli('setup')}` again."}})
@@ -2150,9 +2179,9 @@ write the code yourself.
 2. Start each task. Pass the text through a quoted heredoc, so quotes, backticks and `$` stay as written. It prints a
    task ID at once:
    ```sh
-   {cli} delegate --cwd "<project folder>" <<'TASK'
+   {cli} delegate --cwd "<project folder>" <<'END_OF_TASK'
    <the task>
-   TASK
+   END_OF_TASK
    ```
 3. Wait for your own tasks. This one command blocks until one of them finishes, then prints {name}'s answer, the
    files that changed and, if it failed, the end of its log. Waiting costs you nothing, so don't poll, sleep or read
@@ -2167,8 +2196,8 @@ write the code yourself.
 
 ## When a task doesn't end with "done"
 
-- **failed**: read the end of the log. "Can't reach the bridge" or "the bridge ended it" means the bridge needs the
-  user: tell them to run `{cli} doctor`. Don't retry the same task in a loop.
+- **failed**: read the end of the log. "Can't reach the bridge", "the bridge ended it" or "the bridge stopped" means
+  the bridge needs the user: tell them to run `{cli} doctor` outside the sandbox. Don't retry the same task in a loop.
 - **A question from {name}** (the answer asks something): answer it yourself if the user already told you, else ask
   the user. Then start a new task in the same folder that repeats the question and gives the answer.
 - **Stuck or no longer needed**: stop it with `{cli} cancel <task ID>`.
@@ -2183,7 +2212,8 @@ that project open.
 
 These commands run outside the Codex sandbox, because `delegate` starts another Codex session and they keep their
 records in {home}. Ask to run them outside the sandbox. The task itself runs in Codex's workspace-write sandbox (the
-project folder, no network) unless the user's config.toml sets a sandbox_mode.
+project folder, no network) unless the user's config.toml sets a sandbox_mode. In that sandbox `.git` is read-only,
+so {name} can change files but can't commit: you commit after your review, if the user wants commits.
 """
 
 
@@ -2236,7 +2266,7 @@ OUTSIDE = "Run this command outside the Codex sandbox (ask the user to approve i
 def user_sandbox():
     """True when the user's config.toml picks a sandbox_mode for all chats (top level, before any [table])."""
     text = CODEX_CONFIG.read_text(errors="replace") if CODEX_CONFIG.exists() else ""
-    return bool(re.search(r"(?m)^[ \t]*sandbox_mode[ \t]*=", text.split("\n[", 1)[0]))
+    return bool(re.search(r"(?m)^[ \t]*sandbox_mode[ \t]*=", re.split(r"(?m)^[ \t]*\[", text)[0]))
 
 
 def delegate(task, cwd, cfg=None):
@@ -2264,10 +2294,11 @@ def delegate(task, cwd, cfg=None):
     atomic_write(box / "meta.json", json.dumps(meta).encode())
     # Codex's default sandbox for exec is read-only: the Dot could change nothing. Use workspace-write (the project
     # folder, no network) unless the user's config.toml chose a sandbox. Quote the provider: "123" must stay a string.
-    run = [codex, "exec", "--skip-git-repo-check", "-m", MODEL_SLUG, "-c", f'model_provider="{PROVIDER}"',
+    run = [codex, "exec", "--json", "--skip-git-repo-check", "-m", MODEL_SLUG, "-c", f'model_provider="{PROVIDER}"',
            *([] if user_sandbox() else ["-s", "workspace-write"]), "-C", str(folder), "-o", str(box / "result.md"), "-"]
     q = shlex.quote
-    script = (f"{' '.join(q(a) for a in run)} < {q(str(box / 'task.md'))} > {q(str(box / 'log.txt'))} 2>&1; "
+    script = (f"{' '.join(q(a) for a in run)} < {q(str(box / 'task.md'))} > {q(str(box / 'events.jsonl'))} "
+              f"2> {q(str(box / 'log.txt'))}; "
               f"echo $? > {q(str(box / 'exit.tmp'))} && mv {q(str(box / 'exit.tmp'))} {q(str(box / 'exit'))}")
     proc = subprocess.Popen(["/bin/sh", "-c", script], start_new_session=True, stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -2276,7 +2307,10 @@ def delegate(task, cwd, cfg=None):
 
 
 def _alive(pid):
-    out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    try:
+        out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    except OSError:  # the Codex sandbox blocks ps: can't tell, so count it as running
+        return True
     return out.returncode == 0 and not out.stdout.strip().startswith("Z")
 
 
@@ -2287,6 +2321,8 @@ def _outcome(box):
         answer = (box / "result.md").read_text(errors="replace").strip() if (box / "result.md").exists() else ""
         if code == "cancelled":
             return "cancelled"
+        if code == "bridge-down":
+            return "failed (the bridge stopped)"
         if code == "0" and answer.startswith("\u26a0"):  # the bridge ended the turn with its own error message
             return "failed (the bridge ended it)"
         if code == "0" and answer:
@@ -2310,13 +2346,46 @@ def _report(box, outcome):
     changed = subprocess.run(["git", "-C", folder, "status", "--short"], capture_output=True, text=True, timeout=30)
     if changed.returncode == 0:
         lines += [f"Changed files in {folder} (git status --short):", changed.stdout.rstrip() or "(none)"]
-    if outcome != "done" and (box / "log.txt").exists():
-        lines += ["End of its log:", "\n".join((box / "log.txt").read_text(errors="replace").splitlines()[-20:])]
+    if outcome != "done":
+        errors = []
+        if (box / "events.jsonl").exists():  # codex exec --json reports turn errors as events
+            for line in (box / "events.jsonl").read_text(errors="replace").splitlines():
+                if '"error"' in line or '"turn.failed"' in line:
+                    errors.append(line[:500])
+        log_text = (box / "log.txt").read_text(errors="replace").splitlines()[-20:] if (box / "log.txt").exists() else []
+        if errors or log_text:
+            lines += ["End of its log:", "\n".join(errors[-5:] + log_text)]
     return "\n".join(lines)
 
 
-def cancel(ids):
+def _thread(box):
+    """The Codex session of a delegated task (codex exec --json prints it first)."""
+    try:
+        for line in (box / "events.jsonl").read_text(errors="replace").splitlines()[:20]:
+            if '"thread_id"' in line:
+                return json.loads(line).get("thread_id")
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def bridge_cancel(cfg, session):
+    """Ask the bridge to end this Codex session's open turn, as Stop in Codex does. True if the bridge answered."""
+    if not session:
+        return False
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", cfg["port"], timeout=5)
+        conn.request("POST", "/cancel", json.dumps({"session": session}).encode(),
+                     {"Content-Type": "application/json", "Host": f"127.0.0.1:{cfg['port']}",
+                      CODEX_HEADER: cfg["codex_token"]})
+        return conn.getresponse().status == 200
+    except OSError:
+        return False
+
+
+def cancel(ids, cfg=None):
     """Stop delegated tasks that are still running."""
+    cfg = cfg or load_config()
     code = 0
     for task_id in ids:
         box = HOME / "delegated" / task_id
@@ -2327,16 +2396,28 @@ def cancel(ids):
         if _outcome(box):
             print(f"Task {task_id} already ended.")
             continue
+        told = bridge_cancel(cfg, _thread(box))  # ends the bridge's turn now, so the project is free at once
         try:
             os.killpg(json.loads((box / "meta.json").read_text())["pid"], signal.SIGTERM)
-        except (OSError, KeyError):
+        except ProcessLookupError:
             pass
-        atomic_write(box / "exit", b"cancelled")
+        except (OSError, KeyError):
+            if not told:
+                print(f"Couldn't stop task {task_id}. {OUTSIDE}")
+                code = 1
+                continue
+        try:
+            atomic_write(box / "exit", b"cancelled")
+        except OSError:
+            pass
         print(f"Cancelled task {task_id}.")
     return code
 
 
-def wait(ids=None, timeout=WAIT_S):
+BRIDGE_DOWN_S = 60  # a bridge gone this long while tasks run: they can't finish, so wait reports them failed
+
+
+def wait(ids=None, timeout=WAIT_S, cfg=None):
     """Block until a delegated task finishes, then report it (each result once). Costs the caller nothing meanwhile."""
     root = HOME / "delegated"
     boxes = sorted((b for b in root.iterdir() if (b / "meta.json").exists()), key=lambda b: b.stat().st_mtime) \
@@ -2351,8 +2432,23 @@ def wait(ids=None, timeout=WAIT_S):
     if not pending:
         print(f"No tasks to wait for. Start one with: {cli('delegate --cwd <folder> <task>')}")
         return 0
-    end = now() + timeout
+    cfg = cfg or load_config()
+    end, down_since, checked = now() + timeout, None, 0
     while True:
+        if now() - checked >= min(5, BRIDGE_DOWN_S):
+            checked = now()
+            down_since = None if relay_up(cfg) else (down_since or now())
+            if down_since and now() - down_since >= BRIDGE_DOWN_S:
+                for box in pending:
+                    if not _outcome(box):
+                        try:
+                            os.killpg(json.loads((box / "meta.json").read_text())["pid"], signal.SIGTERM)
+                        except (OSError, KeyError):
+                            pass
+                        try:
+                            atomic_write(box / "exit", b"bridge-down")
+                        except OSError:
+                            pass
         ended = [(b, o) for b, o in ((b, _outcome(b)) for b in pending) if o]
         if ended:
             for box, outcome in ended:
@@ -2573,7 +2669,7 @@ def checks(cfg):
          "Check the tunnel ID and that the key has Tunnels Read + Use."),
         (bool(seen), "ChatGPT reached the bridge" + (f" ({iso(state['chatgpt_seen'])[:16].replace('T', ' ')} UTC)"
                                                      if state["chatgpt_seen"] else ""),
-         f"Create the ChatGPT plugin ({cli('setup')} step 5 shows how), or click Refresh tools on it."),
+         "Create the ChatGPT plugin (setup.md, step 3 \"Add the plugin in ChatGPT\"), or click Refresh tools on it."),
         (bool(state["subs"]), f"{NAME} subscribed" + (": " + ", ".join(f"lane {l}" if l else "all lanes"
                                                                        for l, _ in state["subs"]) if state["subs"] else ""),
          f"Paste this into a chat with {NAME}: {subscribe_message(missing_lanes(cfg, state))}"),
@@ -2610,6 +2706,9 @@ def doctor():
               + (f" Straight to a waiting run: {direct['tasks']} ({direct['median_s']} s)." if direct["tasks"] else "")
               + (f" By event: {event['tasks']} ({event['median_s']} s)." if event["tasks"] else ""))
     bad = [r for r in results if not r[0]]
+    if bad and os.environ.get("CODEX_SANDBOX"):
+        print("Note: this ran inside the Codex sandbox, which blocks the network checks above. Run doctor outside the "
+              "sandbox before you fix anything.")
     print(f"All good. {NAME} is connected." if not bad else f"{len(bad)} thing(s) to fix, from the top.")
     return 0 if not bad else 1
 
@@ -2624,7 +2723,8 @@ def status():
            "open_tasks": state["open"], "lanes": {f"lane {k}": Path(v).name for k, v in state["lanes"].items()
                                                   if k <= cfg.get("lanes", LANES)},
            "recent": [{"job": r[0], "state": r[1], "project": Path(r[2] or r[3] or "/").name} for r in state["recent"]],
-           "lanes_without_own_subscription": missing_lanes(cfg, state), "speed": speed(state["pickups"])}
+           "lanes_without_own_subscription": missing_lanes(cfg, state), "speed": speed(state["pickups"]),
+           "inside_codex_sandbox": bool(os.environ.get("CODEX_SANDBOX"))}
     print(json.dumps(out, indent=2))
 
 
@@ -2671,7 +2771,7 @@ def setup(name=None, tunnel_id=None, key_file=None, assume_yes=False):
     print(f"Codex Dot Bridge {VERSION}: use your ChatGPT Dot as a model in Codex.\n")
 
     print("1/6 Your Dot")
-    old_provider = PROVIDER if cfg.get("name") else None
+    old_provider, renamed = (PROVIDER if cfg.get("name") else None), None
     if not cfg.get("name") or name:
         if name and name_problem(name):
             raise SystemExit(name_problem(name))
@@ -2682,6 +2782,10 @@ def setup(name=None, tunnel_id=None, key_file=None, assume_yes=False):
                 raise SystemExit(f"Codex still uses your Dot's old name ({CODEX_CONFIG} selects {selected}). "
                                  "In Codex, switch to your usual provider and model first, then run setup again.")
             write_skill(remove=True)  # the old name's $…-subagent skill
+            if (HOME / "state.sqlite").exists():  # they deliver the old event name: subscribe again with the new one
+                with sqlite3.connect(HOME / "state.sqlite") as db:
+                    db.execute("DELETE FROM subs")
+            renamed = f"{NAME} ({old_provider}.task.queued)"
         cfg["name"] = new
         atomic_write(HOME / "config.json", json.dumps(cfg, indent=2).encode())
         apply_names(cfg)
@@ -2714,12 +2818,18 @@ def setup(name=None, tunnel_id=None, key_file=None, assume_yes=False):
             print("  a. Open https://platform.openai.com/settings/organization/tunnels (opening it now).")
             print("  b. Create a tunnel and link it to your ChatGPT workspace. Copy its ID (tunnel_…).")
             print("  c. Create an API key that has Tunnels Read + Use. Copy it.")
-            subprocess.run(["open", "https://platform.openai.com/settings/organization/tunnels"], capture_output=True)
+            if sys.stdin.isatty():
+                subprocess.run(["open", "https://platform.openai.com/settings/organization/tunnels"], capture_output=True)
         while True:
             tid = tunnel_id or ask("Tunnel ID", cfg.get("tunnel_id"),
                                    valid=lambda a: None if a.startswith("tunnel_") else "It starts with tunnel_.")
             saved = HOME / "secrets/tunnel-key"
-            key = Path(key_file).read_text().strip() if key_file else ask(
+            try:
+                key = Path(key_file).read_text().strip() if key_file else None
+            except (OSError, ValueError):  # never echo the argument: it may be the key itself
+                raise SystemExit("Couldn't read that key file. Give the path of a file that holds the key, or leave "
+                                 "--key-file out and type the key at the hidden prompt.")
+            key = key if key_file else ask(
                 "API key (hidden, never shown or logged" + ("; Enter keeps the saved one)" if saved.exists() else ")"),
                 secret=True)
             if not key and saved.exists():
@@ -2741,6 +2851,9 @@ def setup(name=None, tunnel_id=None, key_file=None, assume_yes=False):
         cfg = load_config()
 
     print("5/6 ChatGPT plugin (one time)")
+    if renamed:
+        print(f"  ! You renamed your Dot from {renamed}. In ChatGPT, rename the plugin to {NAME} Bridge (or click "
+              f"Refresh tools on it), and ask your Dot to remove its old subscriptions. Then subscribe again below.")
     if read_state()["chatgpt_seen"] or read_state()["subs"]:
         print("  ✓ ChatGPT already reached the bridge")
     else:
@@ -2823,8 +2936,7 @@ def main(argv):
         words = [w for i, w in enumerate(rest) if w != "--cwd" and (i == 0 or rest[i - 1] != "--cwd")]
         delegate(" ".join(words) if words else sys.stdin.read(), cwd, cfg)
     elif cmd == "cancel" and rest:
-        load_config()
-        sys.exit(cancel(rest))
+        sys.exit(cancel(rest, load_config()))
     elif cmd == "wait":
         load_config()
         timeout = WAIT_S
