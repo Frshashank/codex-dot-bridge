@@ -1661,8 +1661,10 @@ class Daemon(unittest.TestCase):
         proc = subprocess.Popen([sys.executable, str(Path(bridge.__file__)), "serve"], env=self.env,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         try:
-            end = time.time() + 10
+            end = time.time() + 30  # CI macOS runners can be slow to start Python
             while time.time() < end:
+                if proc.poll() is not None:
+                    self.fail(f"daemon exited with {proc.returncode}: {proc.stderr.read()[-1500:]}")
                 try:
                     conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=1)
                     conn.request("GET", "/healthz")
@@ -1671,7 +1673,7 @@ class Daemon(unittest.TestCase):
                 except OSError:
                     time.sleep(0.2)
             else:
-                self.fail("daemon did not come up")
+                self.fail("daemon did not answer /healthz within 30 s")
             end, runs = time.time() + 10, []  # first run exits after 1 s; restart follows 2 s later
             while time.time() < end and len(runs) < 2:
                 time.sleep(0.25)
