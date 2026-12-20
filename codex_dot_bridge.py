@@ -30,6 +30,7 @@ import shlex
 import shutil
 import signal
 import socket
+import socketserver
 import sqlite3
 import ssl
 import statistics
@@ -2046,6 +2047,11 @@ class Server(ThreadingHTTPServer):
     def __init__(self, relay, port):
         self.relay = relay
         super().__init__(("127.0.0.1", port), Handler)
+
+    def server_bind(self):
+        # HTTPServer.server_bind also looks up 127.0.0.1's host name, which hangs where DNS is slow. Skip it.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 # ---------- tunnel supervisor ----------

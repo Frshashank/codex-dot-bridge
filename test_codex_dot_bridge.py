@@ -1705,6 +1705,15 @@ class Daemon(unittest.TestCase):
             proc.wait(10)
         self.assertEqual(proc.returncode, 0, proc.stderr.read()[-1500:])
 
+    def test_server_starts_without_a_reverse_dns_lookup(self):
+        # Python's HTTPServer looks up 127.0.0.1's host name; with slow DNS (GitHub's macOS runners) that hangs.
+        with mock.patch.object(socket, "getfqdn", side_effect=AssertionError("reverse DNS lookup")):
+            server = bridge.Server(None, 0)
+        try:
+            self.assertEqual(server.server_address[0], "127.0.0.1")
+        finally:
+            server.server_close()
+
     def test_tunnel_off_without_key_and_ready_probe(self):
         (self.home / "secrets/tunnel-key").unlink()
         bridge.HOME, old = self.home, bridge.HOME
