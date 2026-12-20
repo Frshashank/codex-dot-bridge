@@ -2,64 +2,29 @@
 
 **Before setup, you need an active ChatGPT subscription or workspace plan with [Dot access](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot).** A tunnel API key alone is not enough.
 
+Use your ChatGPT **Dot** inside **Codex** on your Mac. Keep your usual Codex model and hand coding tasks to your Dot, or pick your Dot as the main model. The bridge runs on your Mac and reaches your Dot through an OpenAI tunnel.
+
 ## Two ways to use your Dot in Codex
 
-Set up the bridge once. Both modes use the same tunnel, API key, plugin and subscriptions. These examples use a Dot named **Pookie**.
+These examples use a Dot named **Nova**. Setup makes the names from your own Dot's name.
 
-### 1. Keep your OpenAI model and delegate to your Dot
+### 1. Keep your usual model and delegate to your Dot
 
-Leave OpenAI selected in Codex. Your usual model can plan the work, send tasks to your Dot in a separate Codex session and review the results. Your Dot can use its own subagents to edit files and run tests.
-
-Ask for your Dot by name or say “use my Dot”. Codex can pick the [subagent skill](#your-dot-as-a-subagent) from the request.
+Your usual model (for example GPT 6.3 Astra) plans the work, hands tasks to your Dot, waits, and reviews the results. Your Dot writes the code. Name your Dot or its skill in the prompt:
 
 ```text
-Ask Pookie to fix the failing tests in api/. Then review the diff and tell me what changed.
+$nova-subagent Fix the failing tests in api/. Run pytest api/ until it passes, then tell me what changed.
 ```
 
 ### 2. Use your Dot as the main model
 
-In the ChatGPT app, open **Settings → Model Providers & Gateways → Pookie → Set as current provider → Restart**. Select your Dot in the Codex model menu.
+In Codex: **Settings → Model Providers & Gateways → Nova → Set as current provider → Restart**, then pick `Nova (ChatGPT Dot)` in the model menu. Send tasks as usual. To go back, select your usual provider and restart.
 
-Send the task directly to your Dot. You can skip the skill name.
+## Set up
 
-```text
-Fix the failing tests in api/. Run the suite again and tell me what changed.
-```
+Follow **[setup.md](setup.md)**. It takes about 15 minutes: you create a tunnel and an API key, add a plugin in ChatGPT, and subscribe your Dot. Setup or a Codex agent does the rest. To let an agent do it, paste [this prompt](setup.md#option-a-let-a-codex-agent-do-it-easiest) into a Codex chat with your tunnel ID and API key. It installs, waits for your 2 ChatGPT steps, runs a real test and reports.
 
-To return to the first mode, switch the provider back to OpenAI, restart and select your usual model.
-
-## Set up with one Codex prompt
-
-[Follow the step-by-step setup guide](setup.md) for tunnel creation, API key permissions, [Dot custom instructions](setup.md#5-save-the-instructions-in-your-dot) and a real test.
-
-Open Codex on your Mac in any project or **No Project**. You need a tunnel ID and its API key. Replace the name and ID below.
-
-```text
-Set up https://github.com/shashank03-dev/codex-dot-bridge on this Mac.
-Dot name: Pookie
-Tunnel ID: tunnel_REPLACE_ME
-Open setup in Terminal so I can enter the API key privately.
-Follow the README agent instructions and setup.md. Keep my model and project unchanged.
-Walk me through the plugin, Dot instructions and subscriptions. Verify each step.
-```
-
-Enter the key at the hidden Terminal prompt. [Optional chat entry](setup.md#optional-chat-entry) requires a dedicated key. The bridge cannot erase chat or tool records.
-
-Keep your usual model and try `$pookie-subagent Run the project tests and report the results.` Use the skill name setup printed. [Switch providers](#manual-setup) only if you want the Dot as your main model.
-
-### Agent instructions
-
-<details>
-<summary>How Codex installs and checks the bridge</summary>
-
-- Check for an existing installation first. Check `~/Library/LaunchAgents/local.codex-dot-bridge.plist` for `CODEX_DOT_BRIDGE_HOME`. The default is `~/.codex-dot-bridge`. Run the installed script’s `doctor` there. Reuse a healthy matching setup. Ask before replacing another installation.
-- For a fresh install, use the supplied local checkout or clone this repository into a separate folder under the user’s home. Leave the current workspace and model selection alone.
-- For hidden key entry, open a visible macOS Terminal window in the checkout. Run `python3 codex_dot_bridge.py setup --name "Pookie" --tunnel-id "tunnel_REPLACE_ME"` with the supplied values safely quoted. Let the user type the key directly into Terminal. Never echo a key.
-- For a supplied key, use the same setup command with `--key-file /dev/stdin` in a noninteractive process. Send the key through a private stdin pipe and close it. Keep secrets out of shell text, arguments, transcripts, project files and reports. If private input is unavailable, use the hidden Terminal prompt instead. Setup can exit 1 while the plugin and subscriptions are pending. Check the actual output before retrying.
-- Check the installed script’s `status` for `tunnel_ready`. Once connected, guide the user through [setup steps 4–6](setup.md#4-connect-chatgpt-to-the-bridge). Give the actual plugin name, event and skill. Help the user save the policy before subscribing. Explain that Terminal can wait while the user completes them. After the user copies the policy, provide the exact subscription message from setup or `doctor`.
-- After confirmation, run `python3 ~/.codex-dot-bridge/codex_dot_bridge.py doctor` for a fresh install. If a check fails, explain the first failure and verify the fix. Check that the generated `SKILL.md` exists before reporting the skill name. Leave the provider unchanged.
-
-</details>
+Your settings, keys and history stay in your own folder, `~/.codex-dot-bridge`.
 
 ## What you need
 
@@ -70,22 +35,22 @@ Keep your usual model and try `$pookie-subagent Run the project tests and report
 
 Use your own accounts. Don't share a ChatGPT subscription or an API key with anyone.
 
-## Manual setup
+## What setup does
 
 ```sh
-git clone https://github.com/shashank03-dev/codex-dot-bridge
-cd codex-dot-bridge
+git clone https://github.com/shashank03-dev/codex-dot-bridge ~/codex-dot-bridge
+cd ~/codex-dot-bridge
 python3 codex_dot_bridge.py setup
 ```
 
-Setup asks for what it needs and opens each page for you:
+Setup asks for what it needs and opens each page for you. [setup.md](setup.md) explains each step in detail.
 
 1. **Your Dot's name**, as it appears in ChatGPT.
-2. **Codex**: it checks that Codex is installed.
+2. **Codex**: it checks that `~/.codex` exists, so open Codex once before setup.
 3. **The bridge**: it installs it as a background service (listening on 127.0.0.1 only) and adds it to Codex as a model provider. It downloads OpenAI's `tunnel-client` and checks its SHA-256 first. It also adds the Codex skill `$<name>-subagent` (see [Your Dot as a subagent](#your-dot-as-a-subagent)).
 4. **The tunnel**: create one on the OpenAI platform, then paste its ID and an API key. The key is typed hidden, stored with mode 600, and never shown or logged.
-5. **The ChatGPT plugin**: add a custom MCP server that uses the tunnel. Setup prints the exact settings. [Save your Dot instructions](setup.md#5-save-the-instructions-in-your-dot) before subscribing.
-6. **The subscriptions**: setup copies one message to your clipboard. Paste it into a chat with your Dot. It asks your Dot for one subscription per lane, because ChatGPT runs the tasks of one subscription one at a time.
+5. **The ChatGPT plugin**: add a custom MCP server that uses the tunnel. Setup prints the exact settings.
+6. **The subscriptions**: setup copies one message to your clipboard. Paste it into a chat with your Dot. It asks your Dot for one subscription per lane, because ChatGPT runs the tasks of one subscription one at a time, and to save a standing rule that keeps follow-ups fast.
 
 To use the Dot as your main model, open Codex and go to **Settings → Model Providers & Gateways → your Dot → Set as current provider → Restart**, and pick your Dot in the model menu.
 
@@ -116,18 +81,18 @@ The bridge runs no model of its own, so it uses none of your Codex usage. Your D
 
 ## Your Dot as a subagent
 
-You can keep an OpenAI model, for example GPT 6.3 Astra, as your Codex model and hand single tasks to your Dot. Setup adds the Codex skill `$<name>-subagent` for this (for a Dot named Pookie: `$pookie-subagent`). The main model plans, waits and reviews. Your Dot writes the code. The skill gives the main model two commands: `delegate` starts a task on your Dot in the background and returns at once, and `wait` blocks until a task finishes, then prints your Dot's answer and the changed files. The main model's own steps use your Codex plan as usual. The tasks it hands off run on your Dot.
+You can keep an OpenAI model, for example GPT 6.3 Astra, as your Codex model and hand tasks to your Dot. Setup adds the Codex skill `$<name>-subagent` for this (for a Dot named Nova: `$nova-subagent`). The main model plans, waits and reviews. Your Dot writes the code. The skill gives the main model two commands: `delegate` starts a task on your Dot in the background and returns at once, and `wait` blocks until a task finishes, then prints your Dot's answer and the changed files. The main model's own steps use your Codex plan as usual. The tasks it hands off run on your Dot.
 
-Try “Have Pookie review this diff”, “Use Pookie subagents to test the API” or “Use my Dot to fix this bug”. Replace Pookie with your Dot’s name. A generic request to use subagents leaves the choice with Codex.
+Try “Have Nova review this diff”, “Use Nova subagents to test the API” or “Use my Dot to fix this bug”. Replace Nova with your Dot’s name. A generic request to use subagents leaves the choice with Codex.
 
 Codex decides when to load a skill from natural language. If it misses the request, use the explicit skill name printed by setup.
 
 ```text
-$pookie-subagent Fix the failing tests in api/. Run pytest api/ until it passes, then tell me what changed.
+$nova-subagent Fix the failing tests in api/. Run pytest api/ until it passes, then tell me what changed.
 ```
 
 ```text
-Use $pookie-subagent for these three tasks at the same time, each in its own git worktree:
+Use $nova-subagent for these three tasks at the same time, each in its own git worktree:
 1. ...
 2. ...
 3. ...
@@ -136,14 +101,15 @@ Then review each diff and tell me which ones are ready.
 
 - **Write tasks that stand alone.** Your Dot doesn't see the main chat. Give it the goal, the files, how to check the work and what to report.
 - **Waiting costs almost nothing.** The main model makes one blocking `wait` call. It doesn't think while it waits. In testing, a 15-minute blocking command cost GPT 6.3 Astra the same tokens as a 20-second one.
-- **Sandbox.** `delegate` starts another Codex session, so both commands run outside the Codex sandbox. With the default permissions, Codex asks you to approve each `delegate` and `wait` command. The approval card also offers to always allow commands that start with them. With full access, they run at once.
+- **Sandbox.** `delegate` starts another Codex session, so `delegate`, `wait` and `cancel` run outside the Codex sandbox. The delegated task itself runs in Codex's `workspace-write` sandbox (changes only in its project folder, no network) unless your `config.toml` sets `sandbox_mode`. With the default permissions, Codex asks you to approve each `delegate` and `wait` command. The approval card also offers to always allow commands that start with them. With full access, they run at once.
 - **Your Dot's subagent.** To pick the model and effort your Dot starts its subagent with, add `"subagent": "GPT-6.2 Astra, Max effort"` (your own choice) to `config.json`, then run setup again. The bridge passes it to your Dot with every task. Without it, your Dot uses its own default. Only your Dot can confirm which model it used.
-- **At the same time.** Up to 6 tasks at once, in different project folders. Tasks in the same folder run one after another.
+- **At the same time.** Up to 6 tasks at once, in different project folders. Tasks in the same folder run one after another. The main model waits for its own task IDs, so two chats don't take each other's results.
+- **Failures and questions.** `wait` reports a task as failed when the bridge can't run it, and shows the end of its log. If your Dot asks a question, the main model answers it in a new task. `cancel <task ID>` stops a task.
 - **Why not Codex's built-in subagents?** Codex ignores `model_provider` in agent role files, so a built-in subagent always uses the main model's provider ([openai/codex#47752](https://github.com/openai/codex/issues/47752)).
 
 ## Update, remove
 
-- **Update:** `git pull && python3 codex_dot_bridge.py setup`. Finished steps are skipped.
+- **Update:** `git pull && python3 codex_dot_bridge.py setup`. Finished steps are skipped, but setup restarts the bridge, which ends running tasks. Run it when no task is running.
 - **Remove:** If you selected the Dot, switch back to your usual provider and model first. Check any Codex profiles that select the Dot. Run `python3 ~/.codex-dot-bridge/codex_dot_bridge.py uninstall`. It also removes the `$<name>-subagent` skill. Then delete `~/.codex-dot-bridge`, the ChatGPT plugin, the tunnel and the API key.
 
 ## Good to know
@@ -162,8 +128,9 @@ Then review each diff and tell me which ones are ready.
 
 - **Local only.** The bridge listens on 127.0.0.1 and refuses browsers and DNS-rebinding requests. Codex and the tunnel each prove themselves with their own secret token.
 - **Signed events, safe callbacks.** Events are signed (Standard Webhooks) and sent only to OpenAI or ChatGPT addresses over verified HTTPS. Redirects and private addresses are refused.
-- **Your key.** The bridge stores its runtime key in `~/.codex-dot-bridge/secrets` (mode 600), and passed to the tunnel client by file path. A key pasted into chat can remain in chat history.
-- **Your data.** Prompts and progress are kept on your Mac for 30 days in `~/.codex-dot-bridge/state.sqlite`. The log holds metadata only.
+- **Your key.** The bridge stores the tunnel key in `~/.codex-dot-bridge/secrets` (mode 600) and gives it to the tunnel client by file path, never on a command line or in a log. A key pasted into a chat stays in that chat's history.
+- **What your Dot can reach.** Your Dot runs commands on your Mac as your user, so treat it like any agent you let run commands. The bridge's own file tools refuse its secrets folder and Codex's `auth.json` and `config.toml`, but a command can read any file your user can.
+- **Your data.** Tasks and their progress stay on your Mac for 30 days in `~/.codex-dot-bridge/state.sqlite`. Project notes, task handoffs and delegated tasks (`~/.codex-dot-bridge/delegated`, with their text, answers and logs) stay until you delete them. The log holds metadata only.
 
 ## Tests
 

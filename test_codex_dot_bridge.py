@@ -387,6 +387,31 @@ class EndToEnd(RelayCase):
         self.assertFalse((self.repo / "should_not_exist").exists())
 
 
+    def test_delegate_runs_a_real_codex_task_that_changes_files(self):
+        # Seen in review: delegate gave codex exec no sandbox flag. On a default config.toml Codex then ran read-only,
+        # so the Dot could neither write a file nor run a command that writes.
+        self.dot.subscribe(self.fake)
+        config = self.codex_home / "config.toml"
+        config.write_text(config.read_text().replace('sandbox_mode = "workspace-write"\n', ""))
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.codex_home)}), \
+                mock.patch.object(bridge, "CODEX_CONFIG", config), mock.patch("builtins.print") as printed:
+            bridge.delegate("Write made.txt, then run touch ran.txt.", str(self.repo), self.cfg)
+            task = re.search(r"Started task (\w+)", str(printed.call_args_list)).group(1)
+            job = self.fake.wait(1, timeout=60)["data"]["job_id"]
+            self.dot.call("get_task", job_id=job)
+            _, err, content = self.dot.call("write_file", job_id=job, path="made.txt", content="x\n")
+            self.assertFalse(err, content)
+            ran, err, content = self.dot.call("run_command", job_id=job, command="touch ran.txt")
+            self.assertEqual((err, ran["exit_code"]), (False, 0), content)
+            self.dot.call("finish_task", job_id=job, answer="Made both files.")
+            printed.reset_mock()
+            bridge.wait([task], timeout=120)
+        said = "\n".join(str(c[0][0]) for c in printed.call_args_list if c[0])
+        self.assertIn(f"Task {task} done", said)
+        self.assertTrue((self.repo / "made.txt").exists() and (self.repo / "ran.txt").exists())
+        self.assertNotIn("fallback", self.logged())  # Codex ran both actions itself
+
+
 class Failures(RelayCase):
     def test_no_pookie_subscribed_says_so_in_codex(self):
         proc = self.codex_exec("hello")
@@ -778,6 +803,21 @@ class Tools(RelayCase):
         self.cfg["subagent"] = "GPT-6.2 Astra, Max effort"
         self.assertEqual(self.dot.call("get_task", job_id=job)[0]["start_subagent_with"], "GPT-6.2 Astra, Max effort")
 
+    def test_file_tools_keep_out_of_the_bridge_s_secrets(self):
+        # Seen in review: read_file returned the bridge's config.json (tokens); the same reached secrets/tunnel-key.
+        job = self.active_job()
+        (bridge.HOME / "secrets").mkdir(exist_ok=True)
+        (bridge.HOME / "secrets/tunnel-key").write_text("sk-secret")
+        for path in (bridge.HOME / "config.json", bridge.HOME / "secrets/tunnel-key", bridge.HOME,
+                     bridge.CODEX_CONFIG, bridge.CODEX_CONFIG.parent / "auth.json"):
+            for tool, extra in (("read_file", {}), ("list_files", {}), ("search", {"pattern": "sk"})):
+                _, err, content = self.dot.call(tool, job_id=job, path=str(path), **extra)
+                self.assertTrue(err, (tool, path))
+                self.assertIn("secrets", content[0]["text"])
+        (bridge.HOME / "files/x").mkdir(parents=True, exist_ok=True)
+        (bridge.HOME / "files/x/note.txt").write_text("attached")  # files the user attached stay readable
+        self.assertFalse(self.dot.call("read_file", job_id=job, path=str(bridge.HOME / "files/x/note.txt"))[1])
+
     def test_tool_edges(self):
         job = self.active_job()
         listed, _, _ = self.dot.call("list_tasks")
@@ -920,6 +960,20 @@ class Native(RelayCase):
         self.assertIn("commandExecution", kinds)
         self.assertIn("fileChange", kinds)
         self.assertNotIn("fallback", self.logged())
+
+    def test_native_tools_without_a_models_cache(self):
+        # Seen on a fresh Codex home with no OpenAI sign-in: no models_cache.json, so the bridge's own model entry is
+        # used. It must still make Codex offer its tools, or every command falls back outside Codex's permission mode.
+        (self.codex_home / "models_cache.json").unlink()
+        bridge.MODELS_CACHE = self.dir / "missing.json"
+        try:
+            app, tid, _, job = self.start()
+            self.assertIn("native", json.dumps(self.cmd(job, "echo native")))
+            self.assertNotIn("fallback", self.logged())
+            self.dot.call("finish_task", job_id=job, answer="ok")
+            self.assertEqual(agent_text(app.wait_turn(tid)), "ok")
+        finally:
+            bridge.MODELS_CACHE = REAL_CACHE
 
     def test_question_card_and_reply(self):
         app, tid, _, job = self.start("Rename the project?")
@@ -1661,7 +1715,8 @@ FAKE_CODEX = r'''#!/usr/bin/env python3
 import os, sys, time
 args = sys.argv[1:]
 out, cwd = args[args.index("-o") + 1], args[args.index("-C") + 1]
-assert args[0] == "exec" and args[-1] == "-" and "model_provider=" + os.environ["FAKE_PROVIDER"] in args, args
+assert args[0] == "exec" and args[-1] == "-" and 'model_provider="%s"' % os.environ["FAKE_PROVIDER"] in args, args
+open(os.environ["FAKE_ARGS"], "w").write("\n".join(args))
 task = sys.stdin.read()
 print("log line for: " + task.splitlines()[0])
 if task.startswith("SLEEP"):
@@ -1669,6 +1724,9 @@ if task.startswith("SLEEP"):
 if task.startswith("FAIL"):
     print("Error: the Dot couldn't be reached", file=sys.stderr)
     sys.exit(1)
+if task.startswith("BRIDGEERR"):  # the bridge ends a turn with its own error as the answer (no subscription, timeout)
+    open(out, "w").write("\u26a0\ufe0f Bean isn't connected to the bridge yet.")
+    sys.exit(0)
 open(os.path.join(cwd, "made.txt"), "w").write("x")
 open(out, "w").write("Did it: " + task.strip())
 '''
@@ -1682,6 +1740,7 @@ class Delegate(unittest.TestCase):
         self.saved = bridge.HOME
         bridge.HOME = self.dir / "home"
         bridge.HOME.mkdir()
+        (bridge.HOME / "config.json").write_text(json.dumps({"name": "Bean"}))
         bridge.apply_names({"name": "Bean"})
         fake = self.dir / "codex"
         fake.write_text(FAKE_CODEX)
@@ -1689,14 +1748,70 @@ class Delegate(unittest.TestCase):
         self.patch = mock.patch.object(bridge, "codex_bin", return_value=str(fake))
         self.patch.start()
         os.environ["FAKE_PROVIDER"] = "bean"
+        os.environ["FAKE_ARGS"] = str(self.dir / "args.txt")
+        self.saved_config = bridge.CODEX_CONFIG
+        bridge.CODEX_CONFIG = self.dir / "codex-home/config.toml"
+        bridge.CODEX_CONFIG.parent.mkdir()
+        self.up = mock.patch.object(bridge, "relay_up", return_value=True)
+        self.up.start()
         self.repo = self.dir / "repo"
         self.repo.mkdir()
         subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
 
     def tearDown(self):
         self.patch.stop()
-        bridge.HOME = self.saved
+        self.up.stop()
+        bridge.HOME, bridge.CODEX_CONFIG = self.saved, self.saved_config
         bridge.apply_names({})
+
+    def started(self, said):
+        return re.search(r"Started task (\w+)", said).group(1)
+
+    def test_tasks_run_in_codex_s_workspace_sandbox_unless_the_user_chose_one(self):
+        # Seen in review: with no sandbox flag, codex exec used read-only and the Dot couldn't write a file.
+        self.run_cli(bridge.delegate, "one", str(self.repo))
+        self.run_cli(bridge.wait, timeout=30)
+        args = (self.dir / "args.txt").read_text().splitlines()
+        self.assertEqual(args[args.index("-s") + 1], "workspace-write")
+        bridge.CODEX_CONFIG.write_text('model = "x"\nsandbox_mode = "danger-full-access"\n\n[profiles.a]\nmodel = "y"\n')
+        self.run_cli(bridge.delegate, "two", str(self.repo))
+        self.run_cli(bridge.wait, timeout=30)
+        self.assertNotIn("-s", (self.dir / "args.txt").read_text().splitlines())  # the user's own choice stands
+        (bridge.HOME / "config.json").write_text(json.dumps({"name": "123"}))  # a numeric provider name must
+        os.environ["FAKE_PROVIDER"] = "123"  # stay a string for codex -c
+        self.run_cli(bridge.delegate, "three", str(self.repo))
+        self.assertIn("Did it: three", self.run_cli(bridge.wait, timeout=30)[1])
+
+    def test_bridge_errors_cancel_and_finish_time(self):
+        task = self.started(self.run_cli(bridge.delegate, "BRIDGEERR", str(self.repo))[1])
+        said = self.run_cli(bridge.wait, [task], timeout=30)[1]
+        self.assertIn(f"Task {task} failed (the bridge ended it)", said)
+        self.assertIn("isn't connected", said)
+        task = self.started(self.run_cli(bridge.delegate, "SLEEP 60", str(self.repo))[1])
+        code, said = self.run_cli(bridge.cancel, [task])
+        self.assertEqual(code, 0)
+        self.assertIn(f"Cancelled task {task}", said)
+        self.assertIn(f"Task {task} cancelled", self.run_cli(bridge.wait, [task], timeout=30)[1])
+        self.assertEqual(self.run_cli(bridge.cancel, ["nope"])[0], 1)
+        task = self.started(self.run_cli(bridge.delegate, "quick", str(self.repo))[1])
+        time.sleep(3)  # the report is read later than the task ended
+        said = self.run_cli(bridge.wait, [task], timeout=30)[1]
+        self.assertLess(int(re.search(r"done in (\d+) s", said).group(1)), 3)
+
+    def test_delegate_explains_what_blocks_it(self):
+        self.up.stop()
+        with mock.patch.object(bridge, "relay_up", return_value=False), self.assertRaises(SystemExit) as no_bridge:
+            self.run_cli(bridge.delegate, "x", str(self.repo))
+        self.up.start()
+        self.assertIn("outside the Codex sandbox", str(no_bridge.exception))
+        (bridge.HOME / "delegated").mkdir()
+        (bridge.HOME / "delegated").chmod(0o500)  # what the Codex sandbox does to this folder
+        try:
+            with self.assertRaises(SystemExit) as sandboxed:
+                self.run_cli(bridge.delegate, "x", str(self.repo))
+        finally:
+            (bridge.HOME / "delegated").chmod(0o700)
+        self.assertIn("outside the Codex sandbox", str(sandboxed.exception))
 
     def run_cli(self, fn, *args, **kw):
         with mock.patch("builtins.print") as printed:
@@ -1868,8 +1983,9 @@ class Setup(unittest.TestCase):
             self.assertTrue(bridge.write_skill())
         text = skill.read_text()
         self.assertTrue(text.startswith("---\nname: bean-subagent\ndescription: "))
-        self.assertIn(bridge.cli("delegate") + ' --cwd "<project folder>" "<task>"', text)
-        self.assertIn(bridge.cli("wait"), text)
+        self.assertIn(bridge.cli("delegate") + ' --cwd "<project folder>" <<\'TASK\'', text)
+        self.assertIn(bridge.cli("wait") + " <task ID> <task ID>", text)
+        self.assertIn(bridge.cli("cancel"), text)
         self.assertIn("Don't\nwrite the code yourself.", text)
         self.assertIn(bridge.SKILL_MARK, text)
         self.assertIn("outside the Codex sandbox", text)
@@ -1910,6 +2026,72 @@ class Setup(unittest.TestCase):
         bridge.uninstall()
         self.assertEqual(bridge.CODEX_CONFIG.read_text(), normal)
         self.assertFalse(bridge.PLIST.exists())
+
+    def test_dot_names_that_would_break_codex_are_handled(self):
+        # Seen in review: an emoji became \\ud83d escapes that Codex can't load, and "OpenAI" is a reserved provider.
+        bridge.apply_names({"name": "Nova 🐶"})
+        block = bridge.provider_block({"port": 1, "codex_token": "t"})
+        self.assertIn('name = "Nova 🐶"', block)
+        try:
+            import tomllib
+            self.assertEqual(tomllib.loads(block)["model_providers"]["nova"]["name"], "Nova 🐶")
+        except ImportError:  # Python 3.9/3.10 have no TOML parser
+            pass
+        for reserved in ("OpenAI", "ollama", "LM Studio", "LMStudio"):
+            self.assertIn("reserved", bridge.name_problem(reserved), reserved)
+        self.assertIsNone(bridge.name_problem("Nova 🐶"))
+        self.assertIn("letter or digit", bridge.name_problem("!!!"))
+        with mock.patch("builtins.print"), self.assertRaises(SystemExit) as refused:
+            bridge.setup("OpenAI", "tunnel_" + "t" * 32, str(self.dir / "nokey"))
+        self.assertIn("reserved", str(refused.exception))
+
+    def test_renaming_the_dot_keeps_codex_working(self):
+        # Seen in review: renaming while the old provider was selected left Codex with an unknown provider.
+        (bridge.HOME).mkdir(parents=True)
+        (bridge.HOME / "config.json").write_text(json.dumps({"name": "Bean"}))
+        bridge.apply_names({"name": "Bean"})
+        cfg = bridge.load_config()
+        bridge.write_codex_config(cfg)
+        with mock.patch.object(bridge, "codex_bin", return_value="/x/codex"):
+            bridge.write_skill()
+        old_skill = bridge.CODEX_CONFIG.parent / "skills/bean-subagent/SKILL.md"
+        bridge.CODEX_CONFIG.write_text('model_provider = "bean"\n' + bridge.CODEX_CONFIG.read_text())
+        with mock.patch("builtins.print"), self.assertRaises(SystemExit) as refused:
+            bridge.setup("Nova", "tunnel_" + "t" * 32, str(self.dir / "nokey"))
+        self.assertIn("switch", str(refused.exception))
+        self.assertEqual(json.loads((bridge.HOME / "config.json").read_text())["name"], "Bean")  # nothing changed
+        bridge.CODEX_CONFIG.write_text(bridge.CODEX_CONFIG.read_text().replace('model_provider = "bean"\n', ""))
+        key = self.dir / "key.txt"
+        key.write_text("sk-proj-" + "k" * 40)
+        with mock.patch.object(bridge, "install_tunnel_client", return_value=True), \
+                mock.patch.object(bridge, "relay_up", return_value=True), \
+                mock.patch.object(bridge, "tunnel_ready", return_value=True), \
+                mock.patch.object(bridge, "codex_bin", return_value="/x/codex"), mock.patch("builtins.print"):
+            bridge.setup("Nova", "tunnel_" + "t" * 32, str(key))
+        self.assertFalse(old_skill.exists())  # the old name's skill is gone
+        self.assertTrue((bridge.CODEX_CONFIG.parent / "skills/nova-subagent/SKILL.md").exists())
+        self.assertIn("[model_providers.nova]", bridge.CODEX_CONFIG.read_text())
+        self.assertNotIn("[model_providers.bean]", bridge.CODEX_CONFIG.read_text())
+
+    def test_scripted_setup_never_waits_for_typing(self):
+        # Seen in review: a scripted rerun with the tunnel down crashed with EOFError at the Tunnel ID question.
+        bridge.HOME.mkdir(parents=True)
+        (bridge.HOME / "config.json").write_text(json.dumps({"name": "Bean", "tunnel_id": "tunnel_" + "t" * 32}))
+        (bridge.HOME / "secrets").mkdir()
+        (bridge.HOME / "secrets/tunnel-key").write_text("sk-proj-" + "k" * 40)
+        with mock.patch.object(bridge, "install_tunnel_client", return_value=False), \
+                mock.patch.object(bridge, "relay_up", return_value=True), \
+                mock.patch.object(bridge, "tunnel_ready", return_value=False), \
+                mock.patch.object(bridge, "wait_until", return_value=False), \
+                mock.patch.object(bridge.sys.stdin, "isatty", return_value=False), mock.patch("builtins.print"), \
+                self.assertRaises(SystemExit) as stopped:
+            bridge.setup()
+        self.assertIn("--tunnel-id", str(stopped.exception))
+        # connect with the key itself instead of a key file: the key is never echoed back
+        with self.assertRaises(SystemExit) as bad:
+            bridge.connect("tunnel_" + "t" * 32, "sk-proj-" + "s" * 40)
+        self.assertNotIn("sk-proj-", str(bad.exception))
+        self.assertIn("key file", str(bad.exception))
 
     def test_scripted_setup_then_doctor_then_uninstall(self):
         key = self.dir / "key.txt"
