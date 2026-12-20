@@ -3006,10 +3006,15 @@ def main(argv):
         status()
     elif cmd == "uninstall":
         uninstall()
+    elif cmd in ("delegate", "wait", "cancel") and ("-h" in rest or "--help" in rest):
+        print(USAGE)  # else `delegate --help` would send "--help" to the Dot as a task
     elif cmd == "delegate":
         cfg = load_config()
         cwd = rest[rest.index("--cwd") + 1] if "--cwd" in rest[:-1] else os.getcwd()
         words = [w for i, w in enumerate(rest) if w != "--cwd" and (i == 0 or rest[i - 1] != "--cwd")]
+        if words and words[0].startswith("-"):
+            raise SystemExit(f"Unknown option {words[0]}. Usage: {cli('delegate [--cwd DIR] TASK')}, "
+                             "or pass the task on stdin.")
         delegate(" ".join(words) if words else sys.stdin.read(), cwd, cfg)
     elif cmd == "cancel" and rest:
         sys.exit(cancel(rest, load_config()))

@@ -1960,6 +1960,18 @@ class Delegate(unittest.TestCase):
         with mock.patch("builtins.print"), self.assertRaises(SystemExit):
             bridge.main(["x", "wait", "--timeout", "soon"])
 
+    def test_help_and_unknown_options_never_start_a_task(self):
+        # Seen live: `delegate --help` sent the task "--help" to the Dot, in the shell's folder.
+        (bridge.HOME / "config.json").write_text(json.dumps({"name": "Bean"}))
+        for cmd in ("delegate", "wait", "cancel"):
+            for flag in ("--help", "-h"):  # a wrongly started task would run in the test repo, not here
+                with mock.patch("builtins.print") as printed, mock.patch.object(bridge.os, "getcwd", return_value=str(self.repo)):
+                    bridge.main(["x", cmd, flag])
+                self.assertIn("delegate [--cwd DIR]", "\n".join(str(c[0][0]) for c in printed.call_args_list if c[0]))
+        with self.assertRaisesRegex(SystemExit, "Unknown option --sandbox"):
+            bridge.main(["x", "delegate", "--cwd", str(self.repo), "--sandbox", "fix it"])
+        self.assertFalse((bridge.HOME / "delegated").exists() and any((bridge.HOME / "delegated").iterdir()))
+
 
 class Setup(unittest.TestCase):
     """The one-command setup, doctor and uninstall, with launchd, the browser and the clipboard faked."""
